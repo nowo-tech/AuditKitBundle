@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[2.3.0] - 2026-11-29](#230---2026-11-29)
 - [[2.2.0] - 2026-11-28](#220---2026-11-28)
 - [[2.1.0] - 2026-11-21](#210---2026-11-21)
 - [[2.0.0] - 2026-11-21](#200---2026-11-21)
@@ -58,6 +59,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-11-29
+
 ### Added
 
 - Tamper-evident hash chain over the action log (opt-in, `nowo_audit_kit.sealing`), see [SEALING.md](SEALING.md):
@@ -79,6 +82,8 @@ All notable changes to this project will be documented in this file.
 ### Documentation
 
 - The correlation options that apply only with the bundle's provider (`inbound_headers`, `inbound_trusted_proxies_only`, `response_header_paths`, `messenger_child_ids`) are now marked as having no effect with a host provider, in USAGE and UPGRADING.
+
+[2.3.0]: https://github.com/nowo-tech/AuditKitBundle/releases/tag/v2.3.0
 
 ## [2.2.0] - 2026-11-28
 
