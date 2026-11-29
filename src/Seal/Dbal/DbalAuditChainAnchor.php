@@ -34,6 +34,7 @@ final readonly class DbalAuditChainAnchor implements AuditChainAnchorInterface
         $connection = $this->store->table()->connection;
         $now        = $this->store->now();
         if (!$force) {
+            // @igor-ignore - DateTimeImmutable::setTime() returns a new value; nothing shared is mutated.
             $today = $this->store->latestAnchor($connection, $now->setTime(0, 0));
             if ($today instanceof ChainAnchor) {
                 return $today;

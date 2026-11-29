@@ -32,6 +32,7 @@ final readonly class SealSchemaListener
             return;
         }
 
+        // @igor-ignore - SealSchema is immutable; addTo() mutates the event's schema, not the service.
         $this->schema->addTo($args->getSchema());
     }
 }
