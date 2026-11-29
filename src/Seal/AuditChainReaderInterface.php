@@ -11,7 +11,7 @@ namespace Nowo\AuditKitBundle\Seal;
  */
 interface AuditChainReaderInterface
 {
-    /** False when `sealing.enabled` is off: the no-op reader answers an empty chain. */
+    /** False when `sealing.enabled` is off, or (since 2.3.1) `sealing.active` is false now: the reader then answers an empty chain. */
     public function enabled(): bool;
 
     /** The last sealed row ({@see ChainHead::genesis()} when nothing is sealed). */

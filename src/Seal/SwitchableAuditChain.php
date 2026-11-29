@@ -1,0 +1,128 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nowo\AuditKitBundle\Seal;
+
+/**
+ * Since 2.3.1: what every chain port resolves to while `sealing.enabled` is on. It asks {@see SealActivation} on every
+ * call whether the chain is active (`sealing.active`, env-capable) and delegates to the DBAL services, or answers like
+ * {@see NullAuditChain} while it is inactive:
+ *
+ * - `seal()`, `verify()`, `verifyAnchor()`, `anchor()`: no-op (nothing sealed, an empty successful run, an unsigned
+ *   genesis anchor that is not stored);
+ * - `checkpoint()`: only runs the host delete and writes no checkpoint entry (returns null);
+ * - `redact()` / `redactInvolving()`: **always** delegate (erasure is a legal duty, and the salt of a sealed row must
+ *   go): they mark the sealed rows and append their signed redaction entry, so verification still passes once the
+ *   chain is active again. Rows not sealed yet need nothing, as when active;
+ * - the reader answers an empty chain and `enabled()` is false.
+ *
+ * Every call that writes or verifies chain entries first runs {@see SealActivation::assertSigned()} (the production
+ * guard). No state is kept here (FrankenPHP worker mode).
+ *
+ * @since 2.3.1
+ */
+final readonly class SwitchableAuditChain implements AuditSealerInterface, AuditChainVerifierInterface, AuditCheckpointWriterInterface, AuditRedactorInterface, AuditChainReaderInterface, AuditChainAnchorInterface
+{
+    public function __construct(
+        private SealActivation $activation,
+        private AuditSealerInterface $sealer,
+        private AuditChainVerifierInterface $verifier,
+        private AuditCheckpointWriterInterface $checkpoints,
+        private AuditRedactorInterface $redactor,
+        private AuditChainReaderInterface $reader,
+        private AuditChainAnchorInterface $anchors,
+        private NullAuditChain $inactive = new NullAuditChain(),
+    ) {
+    }
+
+    public function seal(?int $limit = null): SealRunResult
+    {
+        return $this->ready() ? $this->sealer->seal($limit) : $this->inactive->seal($limit);
+    }
+
+    public function verify(?int $fromSeq = null, ?int $limit = null, ?callable $progress = null): VerificationResult
+    {
+        return $this->ready()
+            ? $this->verifier->verify($fromSeq, $limit, $progress)
+            : $this->inactive->verify($fromSeq, $limit, $progress);
+    }
+
+    public function verifyAnchor(ChainAnchor $anchor): VerificationResult
+    {
+        return $this->ready() ? $this->verifier->verifyAnchor($anchor) : $this->inactive->verifyAnchor($anchor);
+    }
+
+    public function checkpoint(string $reason, int|string|null $actor = null, ?callable $delete = null): ?AuditCheckpoint
+    {
+        return $this->ready()
+            ? $this->checkpoints->checkpoint($reason, $actor, $delete)
+            : $this->inactive->checkpoint($reason, $actor, $delete);
+    }
+
+    public function redact(array $actionLogIds): int
+    {
+        $this->activation->assertSigned();
+
+        return $this->redactor->redact($actionLogIds);
+    }
+
+    public function redactInvolving(int|string $userId): int
+    {
+        $this->activation->assertSigned();
+
+        return $this->redactor->redactInvolving($userId);
+    }
+
+    public function enabled(): bool
+    {
+        return $this->activation->active();
+    }
+
+    public function head(): ChainHead
+    {
+        return $this->activation->active() ? $this->reader->head() : $this->inactive->head();
+    }
+
+    public function unsealedCount(): int
+    {
+        return $this->activation->active() ? $this->reader->unsealedCount() : $this->inactive->unsealedCount();
+    }
+
+    public function sealOf(int $actionLogId): ?SealRecord
+    {
+        return $this->activation->active() ? $this->reader->sealOf($actionLogId) : $this->inactive->sealOf($actionLogId);
+    }
+
+    public function latestCheckpoint(): ?AuditCheckpoint
+    {
+        return $this->activation->active() ? $this->reader->latestCheckpoint() : $this->inactive->latestCheckpoint();
+    }
+
+    public function checkpoints(int $limit = 20): array
+    {
+        return $this->activation->active() ? $this->reader->checkpoints($limit) : $this->inactive->checkpoints($limit);
+    }
+
+    public function latestAnchor(): ?ChainAnchor
+    {
+        return $this->activation->active() ? $this->reader->latestAnchor() : $this->inactive->latestAnchor();
+    }
+
+    public function anchor(bool $force = false): ChainAnchor
+    {
+        return $this->ready() ? $this->anchors->anchor($force) : $this->inactive->anchor($force);
+    }
+
+    /** True when the chain is active (after the production guard); false while it is switched off. */
+    private function ready(): bool
+    {
+        if (!$this->activation->active()) {
+            return false;
+        }
+
+        $this->activation->assertSigned();
+
+        return true;
+    }
+}

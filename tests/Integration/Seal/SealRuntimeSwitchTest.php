@@ -1,0 +1,272 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nowo\AuditKitBundle\Tests\Integration\Seal;
+
+use ArrayObject;
+use DateTimeImmutable;
+use InvalidArgumentException;
+use Nowo\AuditKitBundle\ActionLog\Command\PurgeActionLogCommand;
+use Nowo\AuditKitBundle\Seal\AuditChainAnchorInterface;
+use Nowo\AuditKitBundle\Seal\AuditChainReaderInterface;
+use Nowo\AuditKitBundle\Seal\AuditChainVerifierInterface;
+use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
+use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
+use Nowo\AuditKitBundle\Seal\AuditSealerInterface;
+use Nowo\AuditKitBundle\Seal\BreakReason;
+use Nowo\AuditKitBundle\Seal\BrokenLink;
+use Nowo\AuditKitBundle\Seal\ChainAnchor;
+use Nowo\AuditKitBundle\Seal\Command\SealAuditChainCommand;
+use Nowo\AuditKitBundle\Seal\Messenger\SealAuditChainMessage;
+use Nowo\AuditKitBundle\Seal\SealActivation;
+use Nowo\AuditKitBundle\Seal\SealAlgorithm;
+use Nowo\AuditKitBundle\Seal\SealNotReadyException;
+use Nowo\AuditKitBundle\Seal\SealRunResult;
+use Nowo\AuditKitBundle\Seal\SwitchableAuditChain;
+use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Stamp\HandledStamp;
+
+use function str_repeat;
+
+/**
+ * Since 2.3.1: the runtime switch `sealing.active` (env-capable) and the production guard of an unsigned chain.
+ */
+final class SealRuntimeSwitchTest extends SealKernelTestCase
+{
+    private const ENV = 'AUDIT_SEAL_ACTIVE_TEST';
+
+    protected function tearDown(): void
+    {
+        unset($_SERVER[self::ENV]);
+        parent::tearDown();
+    }
+
+    public function testInactiveFromAnEnvVarIsANoOpChain(): void
+    {
+        $_SERVER[self::ENV] = '0';
+        $this->boot(['active' => '%env(bool:' . self::ENV . ')%']);
+        $ids = $this->log(3, $this->user('alice'));
+
+        self::assertInstanceOf(SwitchableAuditChain::class, $this->sealer());
+        $run = $this->sealer()->seal();
+        self::assertSame(0, $run->sealed);
+        self::assertSame(0, $run->headSeq);
+        self::assertSame(SealAlgorithm::GENESIS_HASH, $run->headHash);
+        self::assertSame(0, $this->sealCount());
+
+        self::assertFalse($this->reader()->enabled());
+        self::assertSame(0, $this->reader()->head()->chainSeq);
+        self::assertSame(0, $this->reader()->unsealedCount());
+        self::assertNull($this->reader()->sealOf($ids[0]));
+        self::assertNull($this->reader()->latestCheckpoint());
+        self::assertSame([], $this->reader()->checkpoints());
+        self::assertNull($this->reader()->latestAnchor());
+
+        $verified = $this->verifier()->verify(1);
+        self::assertTrue($verified->ok);
+        self::assertSame(0, $verified->rowsChecked);
+        self::assertTrue($this->verifier()->verifyAnchor(new ChainAnchor(SealAlgorithm::V1, 5, str_repeat('a', 64), 5, new DateTimeImmutable()))->ok);
+
+        $anchor = $this->anchor()->anchor(true);
+        self::assertSame(0, $anchor->headSeq);
+        self::assertNull($anchor->signature);
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM nowo_audit_anchor'));
+
+        // The command and the message go through the same port.
+        $tester = new CommandTester($this->application()->find(SealAuditChainCommand::NAME));
+        self::assertSame(0, $tester->execute([]));
+        $bus = $this->kernel->getContainer()->get('test.seal.bus');
+        self::assertInstanceOf(MessageBusInterface::class, $bus);
+        $sealed = $bus->dispatch(new SealAuditChainMessage())->last(HandledStamp::class)?->getResult();
+        self::assertInstanceOf(SealRunResult::class, $sealed);
+        self::assertSame(0, $sealed->sealed);
+        self::assertSame(0, $this->sealCount());
+    }
+
+    public function testActiveFromAnEnvVar(): void
+    {
+        $_SERVER[self::ENV] = 'true';
+        $this->boot(['active' => '%env(bool:' . self::ENV . ')%']);
+        $this->log(2, $this->user('alice'));
+
+        self::assertTrue($this->reader()->enabled());
+        self::assertSame(2, $this->sealer()->seal()->sealed);
+        self::assertTrue($this->verifier()->verify(1)->ok);
+    }
+
+    public function testPurgeWhileInactiveDeletesWithoutACheckpoint(): void
+    {
+        $_SERVER[self::ENV] = '0';
+        $this->boot(['active' => '%env(bool:' . self::ENV . ')%']);
+        $old = $this->log(2, $this->user('alice'), 'page.viewed');
+        $this->connection->executeStatement("UPDATE kernel_action_log SET created_at = '2000-01-01 00:00:00' WHERE id IN (?, ?)", $old);
+
+        $tester = new CommandTester($this->application()->find(PurgeActionLogCommand::NAME));
+        self::assertSame(0, $tester->execute(['--action' => ['page.viewed']]));
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM kernel_action_log'));
+        self::assertSame(0, $this->sealCount());
+    }
+
+    /**
+     * Redaction while inactive still marks the sealed rows and appends its signed entry, so the chain verifies once it
+     * is active again; rows written while inactive are sealed by the first run after re-activation.
+     */
+    public function testRedactionWhileInactiveKeepsTheChainVerifiable(): void
+    {
+        $this->boot();
+        $alice = $this->user('alice');
+        $ids   = $this->log(3, $alice);
+        self::assertSame(3, $this->sealer()->seal()->sealed);
+
+        $inactive = $this->inactiveChain();
+        $this->connection->executeStatement("UPDATE kernel_action_log SET ip_address = NULL, context = '[]' WHERE id = ?", [$ids[0]]);
+        self::assertSame(1, $inactive->redact([$ids[0]]));
+        // Deleting the user while inactive: redact its rows first, then the foreign key nulls actor_id.
+        self::assertSame(2, $inactive->redactInvolving((int) $alice->id));
+        $this->connection->executeStatement('UPDATE kernel_action_log SET actor_id = NULL WHERE id IN (?, ?)', [$ids[1], $ids[2]]);
+        $later = $this->log(2, $this->user('bob'));
+        self::assertSame(0, $inactive->seal()->sealed);
+        self::assertSame(['row', 'row', 'row', 'redaction', 'redaction'], $this->kinds());
+
+        // Active again: seal the rows written meanwhile, then the whole chain verifies.
+        self::assertSame(2, $this->sealer()->seal()->sealed);
+        self::assertTrue($this->verifier()->verify(1)->ok);
+        self::assertNotNull($this->reader()->sealOf($ids[0])?->redactedAt);
+        self::assertNotNull($this->reader()->sealOf($later[1]));
+    }
+
+    /**
+     * A delete while inactive writes no checkpoint: once active, verify names the missing row until a checkpoint
+     * without a delete acknowledges it.
+     */
+    public function testADeleteWhileInactiveNeedsAnAcknowledgingCheckpoint(): void
+    {
+        $this->boot();
+        $ids = $this->log(3, $this->user('alice'));
+        $this->sealer()->seal();
+
+        $deleted = false;
+        self::assertNull($this->inactiveChain()->checkpoint('project_history_clear', 7, function (callable $keepAlive) use ($ids, &$deleted): int {
+            $keepAlive();
+            $deleted = true;
+
+            return (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[1]]);
+        }));
+        self::assertTrue($deleted);
+        self::assertSame(['row', 'row', 'row'], $this->kinds());
+
+        self::assertEquals(new BrokenLink(2, $ids[1], BreakReason::RowMissing), $this->verifier()->verify(1)->firstBroken);
+        $checkpoint = $this->checkpoints()->checkpoint('deleted_while_inactive', 'ops');
+        self::assertNotNull($checkpoint);
+        self::assertSame(1, $checkpoint->prunedCount);
+        self::assertTrue($this->verifier()->verify(1)->ok);
+    }
+
+    public function testEnabledFromAnEnvVarIsAContainerError(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('"nowo_audit_kit.sealing.active');
+        $this->boot(['enabled' => '%env(bool:' . self::ENV . ')%']);
+    }
+
+    public function testUnsignedActiveChainFailsInProduction(): void
+    {
+        $this->boot(['signing' => ['allow_unsigned' => false]]);
+        $ids = $this->log(1, $this->user('alice'));
+
+        /** @var ArrayObject<int, bool> $deletes */
+        $deletes = new ArrayObject();
+        foreach ([
+            fn (): mixed => $this->sealer()->seal(),
+            fn (): mixed => $this->verifier()->verify(),
+            fn (): mixed => $this->verifier()->verifyAnchor(new ChainAnchor(SealAlgorithm::V1, 0, SealAlgorithm::GENESIS_HASH, 0, new DateTimeImmutable())),
+            fn (): mixed => $this->anchor()->anchor(),
+            fn (): mixed => $this->checkpoints()->checkpoint('x', null, static function () use ($deletes): int {
+                $deletes->append(true);
+
+                return 0;
+            }),
+            fn (): mixed => $this->redactor()->redact($ids),
+            fn (): mixed => $this->redactor()->redactInvolving(1),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('SealNotReadyException expected');
+            } catch (SealNotReadyException $e) {
+                self::assertSame(SealActivation::UNSIGNED_IN_PRODUCTION, $e->getMessage());
+            }
+        }
+
+        self::assertCount(0, $deletes, 'The host delete never runs before the guard.');
+        self::assertSame(0, $this->sealCount());
+        // The read side stays usable (an integrity page must not crash).
+        self::assertTrue($this->reader()->enabled());
+        self::assertSame(1, $this->reader()->unsealedCount());
+    }
+
+    public function testUnsignedInactiveChainOnlyGuardsRedaction(): void
+    {
+        $this->boot(['active' => false, 'signing' => ['allow_unsigned' => false]]);
+        $this->log(1, $this->user('alice'));
+
+        self::assertSame(0, $this->sealer()->seal()->sealed);
+        self::assertTrue($this->verifier()->verify()->ok);
+        self::assertNull($this->checkpoints()->checkpoint('x'));
+        $this->expectException(SealNotReadyException::class);
+        $this->redactor()->redact([1]);
+    }
+
+    public function testUnsignedChainRunsInDebugAndSignedChainRunsInProduction(): void
+    {
+        $this->boot(['signing' => ['allow_unsigned' => false]], true);
+        $this->log(2, $this->user('alice'));
+        self::assertSame(2, $this->sealer()->seal()->sealed);
+        self::assertTrue($this->verifier()->verify(1)->ok);
+        $this->kernel->shutdown();
+
+        $this->boot(['signing' => ['algorithm' => 'hmac-sha256', 'key' => str_repeat('k', 32), 'allow_unsigned' => false]]);
+        $this->log(2, $this->user('bob'));
+        self::assertSame(2, $this->sealer()->seal()->sealed);
+        self::assertTrue($this->verifier()->verify(1)->ok);
+        self::assertNotNull($this->anchor()->anchor()->signature);
+    }
+
+    /** The same DBAL services behind a switch that is off, as a worker reading `sealing.active=0` would see them. */
+    private function inactiveChain(): SwitchableAuditChain
+    {
+        $container = $this->kernel->getContainer();
+        $sealer    = $container->get('test.seal.dbal.sealer');
+        $verifier  = $container->get('test.seal.dbal.verifier');
+        $writer    = $container->get('test.seal.dbal.checkpoints');
+        $redactor  = $container->get('test.seal.dbal.redactor');
+        $reader    = $container->get('test.seal.dbal.reader');
+        $anchor    = $container->get('test.seal.dbal.anchor');
+        self::assertInstanceOf(AuditSealerInterface::class, $sealer);
+        self::assertInstanceOf(AuditChainVerifierInterface::class, $verifier);
+        self::assertInstanceOf(AuditCheckpointWriterInterface::class, $writer);
+        self::assertInstanceOf(AuditRedactorInterface::class, $redactor);
+        self::assertInstanceOf(AuditChainReaderInterface::class, $reader);
+        self::assertTrue($reader->enabled());
+        self::assertInstanceOf(AuditChainAnchorInterface::class, $anchor);
+
+        return new SwitchableAuditChain(new SealActivation(false, false, false, true), $sealer, $verifier, $writer, $redactor, $reader, $anchor);
+    }
+
+    private function sealCount(): int
+    {
+        return (int) $this->connection->fetchOne('SELECT COUNT(*) FROM nowo_audit_seal');
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function kinds(): array
+    {
+        /** @var list<string> $kinds */
+        $kinds = $this->connection->fetchFirstColumn('SELECT kind FROM nowo_audit_seal ORDER BY chain_seq');
+
+        return $kinds;
+    }
+}

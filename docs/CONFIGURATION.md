@@ -212,7 +212,8 @@ delete), so you can inject them without nullables. No table, command or handler 
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `sealing.enabled` | bool | `false` | Register the DBAL chain services, the commands `nowo:audit-kit:seal` / `verify` / `anchor`, the Messenger handlers and the schema listener. Needs `action_log.entity_class` and symfony/lock. |
+| `sealing.enabled` | bool | `false` | Compile-time switch: register the DBAL chain services, the commands `nowo:audit-kit:seal` / `verify` / `anchor`, the Messenger handlers and the schema listener. Needs `action_log.entity_class` and symfony/lock. Must be a literal boolean: an env value (`%env(bool:...)%`) is a container error since 2.3.1 — use `active`. |
+| `sealing.active` | bool (env) | `true` | Since 2.3.1: runtime switch while `enabled` is on; accepts `'%env(bool:AUDIT_SEAL_ACTIVE)%'`. While false nothing is sealed, verified or anchored, `checkpoint()` only runs the delete (no entry), `enabled()` is false, and `redact()` / `redactInvolving()` still mark sealed rows and append their entry. See [SEALING.md](SEALING.md#runtime-switch). |
 | `sealing.table_prefix` | string | `nowo_audit_` | Prefix of `<prefix>seal`, `<prefix>checkpoint`, `<prefix>anchor` (lowercase letters, digits, `_`). |
 | `sealing.batch_size` | int | `500` | Rows sealed per transaction (1–5000). |
 | `sealing.settle_seconds` | int | `2` | Rows younger than this (`created_at`) wait for the next run. |
@@ -232,6 +233,7 @@ delete), so you can inject them without nullables. No table, command or handler 
 | `sealing.signing.key` | string\|null | `null` | HMAC secret (≥ 32 bytes) or base64 Ed25519 secret key (public half must match its seed) / seed. Use a secret (`%env(...)%`). |
 | `sealing.signing.key_id` | string | `default` | Stored with each anchor. |
 | `sealing.signing.service` | service id\|null | `null` | Your `AuditSealKeyProviderInterface` (overrides algorithm / key). |
+| `sealing.signing.allow_unsigned` | bool | `false` | Since 2.3.1: with algorithm `none` (no `service`) and `kernel.debug` false, every call that writes or verifies chain entries throws `SealNotReadyException`. `true` keeps the warning-only behaviour of 2.3.0. Dev / test (`kernel.debug` true) are not affected. |
 
 ```yaml
 nowo_audit_kit:
@@ -239,6 +241,7 @@ nowo_audit_kit:
         entity_class: App\Entity\UserAction
     sealing:
         enabled: true
+        active: '%env(bool:AUDIT_SEAL_ACTIVE)%'
         lock_factory: app.shared_lock_factory
         fields:
             plain: [action, scope, projectUuid, correlationId, causedBy, createdAt]
