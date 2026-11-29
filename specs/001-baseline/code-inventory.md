@@ -2,7 +2,7 @@
 
 **Baseline spec**: [`spec.md`](spec.md)  
 **Package**: `nowo-tech/audit-kit-bundle`  
-**Last audited**: 2026-11-28 (2.2 traceability part A, spec [`006`](../006-traceability/spec.md); 2026-11-27 2.1 read port added; 1.11–1.16 sources added 2026-11-16; 2026-10-28: specs [`002`](../002-doctrine-helpers/spec.md)–[`005`](../005-sql-fulltext/spec.md) included)  
+**Last audited**: 2026-11-29 (2.3–2.4 hash chain `src/Seal/*` mapped, FR-SEAL-001..012; 2026-11-28 2.2 traceability part A, spec [`006`](../006-traceability/spec.md); 2026-11-27 2.1 read port added; 1.11–1.16 sources added 2026-11-16; 2026-10-28: specs [`002`](../002-doctrine-helpers/spec.md)–[`005`](../005-sql-fulltext/spec.md) included)  
 **Status**: Implemented
 
 ## Symfony config, views and translations (`src/Resources/`)
@@ -150,6 +150,73 @@
 | --- | --- | --- | --- |
 | `Attribute/Auditable.php` | Per-entity opt-out | US-04 | Mapped |
 
+## PHP — hash chain: ports and values (2.3)
+
+| Source file | Spec section | Requirement IDs | Status |
+| --- | --- | --- | --- |
+| `Seal/AuditSealerInterface.php` | Sealer port | FR-SEAL-001, FR-SEAL-002 | Mapped |
+| `Seal/AuditChainVerifierInterface.php` | Verifier port (chain, anchor) | FR-SEAL-001, FR-SEAL-003 | Mapped |
+| `Seal/AuditCheckpointWriterInterface.php` | Checkpoint port (before deletes) | FR-SEAL-001, FR-SEAL-004 | Mapped |
+| `Seal/AuditRedactorInterface.php` | Redaction port (erasure) | FR-SEAL-001, FR-SEAL-005 | Mapped |
+| `Seal/AuditChainReaderInterface.php` | Read port (head, seals, checkpoints, anchors) | FR-SEAL-001, FR-SEAL-012 | Mapped |
+| `Seal/AuditChainAnchorInterface.php` | Head anchor port | FR-SEAL-001, FR-SEAL-006 | Mapped |
+| `Seal/AuditSealKeyProviderInterface.php` | Signing key SPI | FR-SEAL-007 | Mapped |
+| `Seal/NullAuditChain.php` | All ports while `sealing.enabled` is off | FR-SEAL-001 | Mapped |
+| `Seal/AuditCheckpoint.php` | Checkpoint value | FR-SEAL-004 | Mapped |
+| `Seal/BreakReason.php` | Break reasons enum | FR-SEAL-003 | Mapped |
+| `Seal/BrokenLink.php` | First broken entry value | FR-SEAL-003 | Mapped |
+| `Seal/ChainAnchor.php` | Anchor value + signed payload | FR-SEAL-006 | Mapped |
+| `Seal/ChainHead.php` | Chain head value | FR-SEAL-002, FR-SEAL-012 | Mapped |
+| `Seal/SealRecord.php` | Seal row value | FR-SEAL-012 | Mapped |
+| `Seal/SealRunResult.php` | Seal run value | FR-SEAL-002 | Mapped |
+| `Seal/VerificationResult.php` | Verification value | FR-SEAL-003 | Mapped |
+| `Seal/CanonicalForm.php` | Canonical form v1 (encode, canonical JSON, digests) | FR-SEAL-002 | Mapped |
+| `Seal/SealAlgorithm.php` | Algorithm constants, hashing, genesis | FR-SEAL-002 | Mapped |
+| `Seal/SealFieldMap.php` | Plain / keys / personal field lists | FR-SEAL-002 | Mapped |
+| `Seal/SealSchema.php` | Seal and anchor tables | FR-SEAL-008 | Mapped |
+| `Seal/SealLockedException.php` | `CONFLICT_001` / `CONFLICT_002` lock conflict | FR-SEAL-009 | Mapped |
+
+## PHP — hash chain: runtime switch and signing (2.3–2.4)
+
+| Source file | Spec section | Requirement IDs | Status |
+| --- | --- | --- | --- |
+| `Seal/SealActivation.php` | Runtime switch `sealing.active` + production guard (2.4) | FR-SEAL-010 | Mapped |
+| `Seal/SwitchableAuditChain.php` | Ports behind the runtime switch (2.4) | FR-SEAL-010, FR-SEAL-004, FR-SEAL-005 | Mapped |
+| `Seal/SealNotReadyException.php` | Misconfiguration, unrecoverable for Messenger (2.4) | FR-SEAL-010, FR-SEAL-011 | Mapped |
+| `Seal/Signing/HmacSealKeyProvider.php` | HMAC-SHA-256 key provider | FR-SEAL-007 | Mapped |
+| `Seal/Signing/Ed25519SealKeyProvider.php` | Ed25519 key provider | FR-SEAL-007 | Mapped |
+
+## PHP — hash chain: DBAL services (2.3–2.4)
+
+| Source file | Spec section | Requirement IDs | Status |
+| --- | --- | --- | --- |
+| `Seal/Dbal/ActionLogTable.php` | Action log table / columns from ORM metadata | FR-SEAL-002 | Mapped |
+| `Seal/Dbal/SealStore.php` | Chain store (head, append entry, normalised values) | FR-SEAL-002, FR-SEAL-009 | Mapped |
+| `Seal/Dbal/SealedField.php` | Sealed field descriptor | FR-SEAL-002 | Mapped |
+| `Seal/Dbal/SealLock.php` | One seal lock (acquire, wait, refresh) | FR-SEAL-009 | Mapped |
+| `Seal/Dbal/DbalAuditSealer.php` | Sealer (locking read, batches) | FR-SEAL-002, FR-SEAL-009 | Mapped |
+| `Seal/Dbal/DbalAuditChainVerifier.php` | Verifier (keyset batches, events, unsigned warning) | FR-SEAL-003 | Mapped |
+| `Seal/Dbal/DbalAuditCheckpointWriter.php` | Checkpoint writer (delete under the lock, exact pruned rows) | FR-SEAL-004, FR-SEAL-010 | Mapped |
+| `Seal/Dbal/DbalAuditRedactor.php` | Redactor (salt dropped, redaction entry) | FR-SEAL-005, FR-SEAL-010 | Mapped |
+| `Seal/Dbal/DbalAuditChainReader.php` | Reader | FR-SEAL-012 | Mapped |
+| `Seal/Dbal/DbalAuditChainAnchor.php` | Head anchors (stored, logged, signed) | FR-SEAL-006 | Mapped |
+| `Seal/Dbal/SealSchemaListener.php` | Adds the tables to the generated schema | FR-SEAL-008 | Mapped |
+
+## PHP — hash chain: CLI, Messenger and events (2.3–2.4)
+
+| Source file | Spec section | Requirement IDs | Status |
+| --- | --- | --- | --- |
+| `Seal/Command/SealAuditChainCommand.php` | `nowo:audit-kit:seal` | FR-SEAL-011 | Mapped |
+| `Seal/Command/VerifyAuditChainCommand.php` | `nowo:audit-kit:verify` (exit 1 broken, 3 inactive) | FR-SEAL-011, FR-SEAL-003 | Mapped |
+| `Seal/Command/AnchorAuditChainCommand.php` | `nowo:audit-kit:anchor` (exit 3 inactive) | FR-SEAL-011, FR-SEAL-006 | Mapped |
+| `Seal/Messenger/SealAuditChainMessage.php` | Seal message | FR-SEAL-011 | Mapped |
+| `Seal/Messenger/SealAuditChainHandler.php` | Seal handler | FR-SEAL-011 | Mapped |
+| `Seal/Messenger/VerifyAuditChainMessage.php` | Verify message | FR-SEAL-011 | Mapped |
+| `Seal/Messenger/VerifyAuditChainHandler.php` | Verify handler | FR-SEAL-011 | Mapped |
+| `Seal/Event/AuditChainVerifiedEvent.php` | Every verification run | FR-SEAL-003 | Mapped |
+| `Seal/Event/AuditChainBrokenEvent.php` | A break | FR-SEAL-003 | Mapped |
+| `Seal/Event/AuditChainAnchoredEvent.php` | A new anchor | FR-SEAL-006 | Mapped |
+
 ## Coverage summary
 
 | Category | Files | Mapped |
@@ -163,6 +230,10 @@
 | PHP — traceability (2.2) | 23 | 23 |
 | PHP — avatars and Twig | 7 | 7 |
 | PHP — attributes | 1 | 1 |
-| **Total production sources** | **100** | **100** |
+| PHP — hash chain: ports and values (2.3) | 21 | 21 |
+| PHP — hash chain: runtime switch and signing (2.3–2.4) | 5 | 5 |
+| PHP — hash chain: DBAL services (2.3–2.4) | 11 | 11 |
+| PHP — hash chain: CLI, Messenger and events (2.3–2.4) | 10 | 10 |
+| **Total production sources** | **147** | **147** |
 
-Audit command (production count): `find src -type f ! -name '*.test.*' | wc -l` → **100** (2026-11-28, 2.2 traceability A; 75 on 2026-11-27, 2.1.0; 75 on 2026-11-22; 70 on 2026-11-16).
+Audit command (production count): `find src -type f ! -name '*.test.*' | wc -l` → **147** (2026-11-29, 2.4.0: hash chain `src/Seal/*`, 47 files; 100 on 2026-11-28, 2.2 traceability A; 75 on 2026-11-27, 2.1.0; 75 on 2026-11-22; 70 on 2026-11-16).
