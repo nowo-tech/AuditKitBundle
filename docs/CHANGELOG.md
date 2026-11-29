@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[2.4.0] - 2026-11-29](#240---2026-11-29)
 - [[2.3.0] - 2026-11-29](#230---2026-11-29)
 - [[2.2.0] - 2026-11-28](#220---2026-11-28)
 - [[2.1.0] - 2026-11-21](#210---2026-11-21)
@@ -59,6 +60,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-11-29
+
 ### Added
 
 - `nowo_audit_kit.sealing.active` (default `true`, env-capable: `'%env(bool:AUDIT_SEAL_ACTIVE)%'`): runtime switch of the hash chain while `sealing.enabled` (compile time) is on. While inactive nothing is sealed, verified or anchored (no-op results), `AuditChainReaderInterface::enabled()` is `false` and the reader answers an empty chain; deletes through `checkpoint()` (also `nowo:audit-kit:action-log:purge`) and `redact()` / `redactInvolving()` keep working under the seal lock and record the sealed rows they remove or mark, so the chain verifies once active again. The bundle defines `env(AUDIT_SEAL_ACTIVE): 'true'` unless the host defines that parameter. See [SEALING.md](SEALING.md#runtime-switch).
@@ -83,6 +86,8 @@ All notable changes to this project will be documented in this file.
 - With `sealing.enabled: true` the chain ports resolve to `Nowo\AuditKitBundle\Seal\SwitchableAuditChain` (over the DBAL services) instead of the DBAL services directly.
 - SEALING.md states that nothing in the kit seals on its own: sealing only happens when the host dispatches `SealAuditChainMessage` or runs `nowo:audit-kit:seal`.
 - Dev dependencies: phpstan/phpstan-phpunit 2.1.5, phpstan/phpstan-symfony 2.1.3. Demo lock: patch and minor updates within Symfony 8.1 (UiKit 2.79, doctrine/orm 3.8, doctrine/doctrine-bundle 3.4, twig 3.31.1); Symfony 8.2 is left for a later release.
+
+[2.4.0]: https://github.com/nowo-tech/AuditKitBundle/releases/tag/v2.4.0
 
 ## [2.3.0] - 2026-11-29
 

@@ -69,6 +69,12 @@
 
 ## To 2.4.0
 
+From **2.3.0**:
+
+```bash
+composer update nowo-tech/audit-kit-bundle
+```
+
 > **Behaviour change — production guard.** With `sealing.enabled: true`, `sealing.signing.algorithm: none` (no
 > `signing.service`) and `kernel.debug` false, the chain now **throws** `SealNotReadyException` on the first call
 > that writes or verifies chain entries (seal, verify, anchor, checkpoint/purge, redaction) instead of only logging
