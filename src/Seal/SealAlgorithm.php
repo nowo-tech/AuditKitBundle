@@ -20,6 +20,15 @@ final class SealAlgorithm
     /** Bytes of random salt per row (`row_salt` stores them as 64 lowercase hex characters). */
     public const SALT_BYTES = 32;
 
+    /** `kind` of an entry that seals one action log row. */
+    public const KIND_ROW = 'row';
+
+    /** `kind` of an entry written before rows are pruned; names the pruned rows (`pruned_by`). */
+    public const KIND_CHECKPOINT = 'checkpoint';
+
+    /** `kind` of an entry written by a redaction; names the redacted rows (`redacted_by`). */
+    public const KIND_REDACTION = 'redaction';
+
     /** Log message written by the head anchor. */
     public const HEAD_LOG_MESSAGE = 'audit.chain.head';
 }

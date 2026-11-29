@@ -54,6 +54,7 @@ final readonly class DbalAuditSealer implements AuditSealerInterface
         private int $settleSeconds = 2,
         private int $lookbackIds = 10000,
         private ?int $startAfterId = null,
+        private int $futureGraceSeconds = DbalAuditChainVerifier::DEFAULT_UNSEALED_GRACE,
     ) {
     }
 
@@ -129,9 +130,14 @@ final readonly class DbalAuditSealer implements AuditSealerInterface
         }
 
         if ($table->createdAtColumn !== null) {
-            $where[] = 'l.' . $table->createdAtColumn . ' <= ?';
-            // created_at holds the application's wall clock: compare with the clock as the application sees it.
-            $params[] = $this->store->clockNow()->modify('-' . $this->settleSeconds . ' seconds')->format($platform->getDateTimeFormatString());
+            // created_at holds the application's wall clock: compare with the clock as the application sees it. Rows
+            // dated further in the future than the grace period are sealed at once instead of waiting forever.
+            $now      = $this->store->clockNow();
+            $format   = $platform->getDateTimeFormatString();
+            $where[]  = '(l.' . $table->createdAtColumn . ' <= ? OR l.' . $table->createdAtColumn . ' > ?)';
+            $params[] = $now->modify('-' . $this->settleSeconds . ' seconds')->format($format);
+            $params[] = $now->modify('+' . $this->futureGraceSeconds . ' seconds')->format($format);
+            $types[]  = ParameterType::STRING;
             $types[]  = ParameterType::STRING;
         }
 
@@ -163,6 +169,7 @@ final readonly class DbalAuditSealer implements AuditSealerInterface
             $seq              = $head->chainSeq + 1;
             $hash             = CanonicalForm::rowHash($head->hash, CanonicalForm::row($seq, $logId, $plain, $digest));
             $values[]         = $seq;
+            $values[]         = SealAlgorithm::KIND_ROW;
             $values[]         = $logId;
             $values[]         = $head->hash;
             $values[]         = $hash;
@@ -176,8 +183,8 @@ final readonly class DbalAuditSealer implements AuditSealerInterface
 
         if ($values !== []) {
             $connection->executeStatement(
-                'INSERT INTO ' . $sealTable . ' (chain_seq, action_log_id, prev_hash, row_hash, row_salt, pii_digest, algo, sealed_at) VALUES '
-                . implode(', ', array_fill(0, count($rows), '(?, ?, ?, ?, ?, ?, ?, ?)')),
+                'INSERT INTO ' . $sealTable . ' (chain_seq, kind, action_log_id, prev_hash, row_hash, row_salt, pii_digest, algo, sealed_at) VALUES '
+                . implode(', ', array_fill(0, count($rows), '(?, ?, ?, ?, ?, ?, ?, ?, ?)')),
                 $values,
             );
         }

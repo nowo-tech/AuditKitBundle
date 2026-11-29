@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Types\BooleanType;
 use Doctrine\DBAL\Types\JsonType;
@@ -17,13 +18,21 @@ use Doctrine\Persistence\ManagerRegistry;
 use InvalidArgumentException;
 use JsonException;
 use Nowo\AuditKitBundle\Seal\AuditCheckpoint;
+use Nowo\AuditKitBundle\Seal\AuditSealKeyProviderInterface;
 use Nowo\AuditKitBundle\Seal\CanonicalForm;
 use Nowo\AuditKitBundle\Seal\ChainAnchor;
 use Nowo\AuditKitBundle\Seal\ChainHead;
+use Nowo\AuditKitBundle\Seal\SealAlgorithm;
 use Nowo\AuditKitBundle\Seal\SealFieldMap;
 use Nowo\AuditKitBundle\Seal\SealSchema;
 use Psr\Clock\ClockInterface;
 
+use function base64_encode;
+use function count;
+use function hash_final;
+use function hash_init;
+use function hash_update;
+use function in_array;
 use function is_bool;
 use function is_resource;
 use function is_string;
@@ -48,6 +57,15 @@ final readonly class SealStore
 {
     /** Time zone of every timestamp the chain stores. */
     public const TIME_ZONE = 'UTC';
+
+    /** Field names that may be missing from a mapping (the shipped defaults cover both action log base classes). */
+    public const KNOWN_FIELDS = [...SealFieldMap::DEFAULT_PLAIN, ...SealFieldMap::DEFAULT_KEYS, ...SealFieldMap::DEFAULT_PERSONAL];
+
+    /** Format of the `@at` field of an entry (the stored `sealed_at`, whole seconds, UTC). */
+    public const ENTRY_TIME_FORMAT = 'Y-m-d H:i:s';
+
+    /** Marked seal rows read per batch while a set digest is computed. */
+    public const DIGEST_BATCH = 5000;
 
     /**
      * @param class-string $entityClass
@@ -104,9 +122,15 @@ final readonly class SealStore
                 }
 
                 $resolved = $column($name);
-                if ($resolved !== null) {
-                    $specs[] = new SealedField($name, $resolved[0], $kind, $resolved[1]);
+                if ($resolved === null) {
+                    if (!in_array($name, self::KNOWN_FIELDS, true)) {
+                        throw new InvalidArgumentException(sprintf('"nowo_audit_kit.sealing.fields.%s" names "%s", which "%s" does not map (a field or a to-one association).', $kind, $name, $this->entityClass));
+                    }
+
+                    continue;
                 }
+
+                $specs[] = new SealedField($name, $resolved[0], $kind, $resolved[1]);
             }
         }
 
@@ -235,41 +259,136 @@ final readonly class SealStore
     }
 
     /**
-     * @return list<AuditCheckpoint>
+     * @return list<AuditCheckpoint> newest first
      */
     public function checkpoints(Connection $connection, int $limit): array
     {
-        $rows = $connection->fetchAllAssociative($connection->getDatabasePlatform()->modifyLimitQuery(
-            'SELECT id, up_to_seq, head_hash, row_count, reason, actor, created_at FROM ' . $this->schema->checkpointTable() . ' ORDER BY id DESC',
+        $table = $this->schema->sealTable();
+        $rows  = $connection->fetchAllAssociative($connection->getDatabasePlatform()->modifyLimitQuery(
+            'SELECT e.chain_seq, e.entry_up_to, e.prev_hash, e.entry_reason, e.entry_actor, e.sealed_at,'
+            . ' (SELECT COUNT(*) FROM ' . $table . ' p WHERE p.pruned_by = e.chain_seq) AS pruned_count'
+            . ' FROM ' . $table . " e WHERE e.kind = 'checkpoint' ORDER BY e.chain_seq DESC",
             max(1, $limit),
         ));
 
         $checkpoints = [];
         foreach ($rows as $row) {
             $checkpoints[] = new AuditCheckpoint(
-                (int) $row['id'],
-                (int) $row['up_to_seq'],
-                (string) $row['head_hash'],
-                (int) $row['row_count'],
-                (string) $row['reason'],
-                $row['actor'] === null ? null : (string) $row['actor'],
-                self::readTimestamp($row['created_at']) ?? $this->now(),
+                (int) $row['chain_seq'],
+                (int) $row['entry_up_to'],
+                (string) $row['prev_hash'],
+                (int) $row['pruned_count'],
+                (string) $row['entry_reason'],
+                $row['entry_actor'] === null ? null : (string) $row['entry_actor'],
+                self::readTimestamp($row['sealed_at']) ?? $this->now(),
             );
         }
 
         return $checkpoints;
     }
 
-    public function latestAnchor(Connection $connection, ?DateTimeImmutable $since = null): ?ChainAnchor
+    /**
+     * Entries of each kind up to a chain position.
+     *
+     * @return array{row: int, checkpoint: int, redaction: int}
+     */
+    public function kindCounts(Connection $connection, int $upToSeq): array
     {
-        $sql    = 'SELECT head_seq, head_hash, row_count, algo, created_at, signature, key_id, signature_algorithm FROM ' . $this->schema->anchorTable();
-        $params = [];
-        if ($since instanceof DateTimeImmutable) {
-            $sql .= ' WHERE created_at >= ?';
-            $params[] = self::timestampParameter($since, $connection->getDatabasePlatform());
+        $counts = ['row' => 0, 'checkpoint' => 0, 'redaction' => 0];
+        foreach ($connection->fetchAllAssociative('SELECT kind, COUNT(*) AS n FROM ' . $this->schema->sealTable() . ' WHERE chain_seq <= ? GROUP BY kind', [$upToSeq], [ParameterType::INTEGER]) as $row) {
+            if (isset($counts[$row['kind']])) {
+                $counts[$row['kind']] = (int) $row['n'];
+            }
         }
 
-        $row = $connection->fetchAssociative($connection->getDatabasePlatform()->modifyLimitQuery($sql . ' ORDER BY id DESC', 1), $params);
+        return $counts;
+    }
+
+    /**
+     * Count and {@see CanonicalForm::setDigest()} of the seal rows whose `$column` (`pruned_by` / `redacted_by`) is
+     * `$entrySeq`, streamed in keyset batches.
+     *
+     * @return array{int, string}
+     */
+    public function markedSet(Connection $connection, string $column, int $entrySeq): array
+    {
+        $sql     = $connection->getDatabasePlatform()->modifyLimitQuery('SELECT chain_seq FROM ' . $this->schema->sealTable() . ' WHERE ' . $column . ' = ? AND chain_seq > ? ORDER BY chain_seq ASC', self::DIGEST_BATCH);
+        $context = hash_init('sha256');
+        $count   = 0;
+        $after   = 0;
+        do {
+            $seqs = $connection->fetchFirstColumn($sql, [$entrySeq, $after], [ParameterType::INTEGER, ParameterType::INTEGER]);
+            foreach ($seqs as $seq) {
+                hash_update($context, (int) $seq . "\n");
+                $after = (int) $seq;
+                ++$count;
+            }
+        } while (count($seqs) === self::DIGEST_BATCH);
+
+        return [$count, hash_final($context)];
+    }
+
+    /**
+     * Canonical form of the checkpoint / redaction entry at `$chainSeq`, from its stored fields and the rows it names.
+     */
+    public function entryCanonical(Connection $connection, int $chainSeq, string $kind, string $at, ?string $reason, ?string $actor, ?int $upTo): string
+    {
+        [$prunedCount, $pruned]     = $this->markedSet($connection, 'pruned_by', $chainSeq);
+        [$redactedCount, $redacted] = $this->markedSet($connection, 'redacted_by', $chainSeq);
+
+        return CanonicalForm::entry($chainSeq, $kind, [
+            'at'             => $at,
+            'reason'         => $reason,
+            'actor'          => $actor,
+            'up_to'          => $upTo,
+            'pruned_count'   => $prunedCount,
+            'pruned'         => $pruned,
+            'redacted_count' => $redactedCount,
+            'redacted'       => $redacted,
+        ]);
+    }
+
+    /**
+     * Appends a checkpoint / redaction entry at `$head->chainSeq + 1`; the rows it names must already be marked with
+     * that position. Signed through the key port when one is configured.
+     */
+    public function appendEntry(Connection $connection, ChainHead $head, string $kind, ?string $reason, ?string $actor, ?int $upTo, ?AuditSealKeyProviderInterface $keys): ChainHead
+    {
+        $seq  = $head->chainSeq + 1;
+        $now  = $this->now();
+        $at   = $now->format(self::ENTRY_TIME_FORMAT);
+        $hash = CanonicalForm::rowHash($head->hash, $this->entryCanonical($connection, $seq, $kind, $at, $reason, $actor, $upTo));
+        $connection->insert($this->schema->sealTable(), [
+            'chain_seq'    => $seq,
+            'kind'         => $kind,
+            'prev_hash'    => $head->hash,
+            'row_hash'     => $hash,
+            'algo'         => SealAlgorithm::V1,
+            'sealed_at'    => self::timestampParameter($now, $connection->getDatabasePlatform()),
+            'entry_reason' => $reason,
+            'entry_actor'  => $actor,
+            'entry_up_to'  => $upTo,
+            'signature'    => $keys instanceof AuditSealKeyProviderInterface ? base64_encode($keys->sign($hash)) : null,
+            'key_id'       => $keys?->keyId(),
+        ]);
+
+        return new ChainHead($seq, $hash, null, $now);
+    }
+
+    /**
+     * The newest stored anchor created in `[$since, $until]`, or any newest anchor without bounds.
+     */
+    public function latestAnchor(Connection $connection, ?DateTimeImmutable $since = null, ?DateTimeImmutable $until = null): ?ChainAnchor
+    {
+        $platform = $connection->getDatabasePlatform();
+        $sql      = 'SELECT head_seq, head_hash, row_count, checkpoint_count, redaction_count, algo, created_at, signature, key_id, signature_algorithm FROM ' . $this->schema->anchorTable();
+        $params   = [];
+        if ($since instanceof DateTimeImmutable && $until instanceof DateTimeImmutable) {
+            $sql .= ' WHERE created_at >= ? AND created_at <= ?';
+            $params = [self::timestampParameter($since, $platform), self::timestampParameter($until, $platform)];
+        }
+
+        $row = $connection->fetchAssociative($platform->modifyLimitQuery($sql . ' ORDER BY id DESC', 1), $params);
         if ($row === false) {
             return null;
         }
@@ -283,6 +402,8 @@ final readonly class SealStore
             $row['signature'] === null ? null : (string) $row['signature'],
             $row['key_id'] === null ? null : (string) $row['key_id'],
             $row['signature_algorithm'] === null ? null : (string) $row['signature_algorithm'],
+            (int) $row['checkpoint_count'],
+            (int) $row['redaction_count'],
         );
     }
 
@@ -296,7 +417,7 @@ final readonly class SealStore
         }
 
         try {
-            return ['value' => json_decode($raw, true, 512, JSON_THROW_ON_ERROR)];
+            return ['value' => json_decode(CanonicalForm::tagNumbers($raw), true, 512, JSON_THROW_ON_ERROR)];
         } catch (JsonException) {
             return null;
         }

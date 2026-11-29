@@ -8,13 +8,21 @@ use InvalidArgumentException;
 
 use function array_is_list;
 use function hash;
+use function hash_final;
 use function hash_hmac;
+use function hash_init;
+use function hash_update;
 use function hex2bin;
 use function is_array;
+use function is_float;
+use function is_int;
+use function json_decode;
 use function json_encode;
 use function ksort;
+use function preg_replace_callback;
 use function strlen;
 
+use const JSON_BIGINT_AS_STRING;
 use const JSON_PRESERVE_ZERO_FRACTION;
 use const JSON_THROW_ON_ERROR;
 use const JSON_UNESCAPED_SLASHES;
@@ -39,6 +47,12 @@ final class CanonicalForm
 {
     /** Name of the canonical entry that carries the top-level keys of a JSON field (`changes#keys`). */
     public const KEYS_SUFFIX = '#keys';
+
+    /** Key of the object that stands for a JSON number whose text does not survive a PHP round trip. */
+    public const NUMBER_TAG = '$n';
+
+    /** A JSON string token or a JSON number token. */
+    private const JSON_TOKEN = '/"(?:[^"\\\\]|\\\\.)*"|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?/';
 
     /**
      * @param array<string, string|null> $fields
@@ -70,6 +84,57 @@ final class CanonicalForm
         $plain['@pii']  = $piiDigest;
 
         return self::encodeMap($plain);
+    }
+
+    /**
+     * Canonical form of a checkpoint / redaction entry: `@algo`, `@kind`, `@seq` plus `@<name>` for each of `$fields`
+     * (`at`, `reason`, `actor`, `up_to`, `pruned_count`, `pruned`, `redacted_count`, `redacted`; nulls left out).
+     *
+     * @param array<string, int|string|null> $fields
+     */
+    public static function entry(int $chainSeq, string $kind, array $fields): string
+    {
+        $map = ['@algo' => SealAlgorithm::V1, '@kind' => $kind, '@seq' => (string) $chainSeq];
+        foreach ($fields as $name => $value) {
+            $map['@' . $name] = $value === null ? null : (string) $value;
+        }
+
+        return self::encodeMap($map);
+    }
+
+    /**
+     * Digest of a set of chain positions: lowercase hex SHA-256 of `<seq>\n` for each, ascending.
+     *
+     * @param list<int> $chainSeqs ascending
+     */
+    public static function setDigest(array $chainSeqs): string
+    {
+        $context = hash_init('sha256');
+        foreach ($chainSeqs as $seq) {
+            hash_update($context, $seq . "\n");
+        }
+
+        return hash_final($context);
+    }
+
+    /**
+     * Rewrites every JSON number whose text does not survive a PHP decode / encode round trip (integers beyond
+     * PHP_INT_MAX, floats with more digits than a double keeps, `1.50`, `1e2`, …) as `{"$n":"<text>"}`, so no two
+     * different numbers canonicalise to the same value. Strings are left alone.
+     */
+    public static function tagNumbers(string $json): string
+    {
+        return (string) preg_replace_callback(self::JSON_TOKEN, static function (array $match): string {
+            $token = $match[0];
+            if ($token[0] === '"') {
+                return $token;
+            }
+
+            $value = json_decode($token, false, 1, JSON_BIGINT_AS_STRING);
+            $same  = (is_int($value) && (string) $value === $token) || (is_float($value) && json_encode($value, JSON_PRESERVE_ZERO_FRACTION) === $token);
+
+            return $same ? $token : '{"' . self::NUMBER_TAG . '":"' . $token . '"}';
+        }, $json);
     }
 
     public static function rowHash(string $prevHash, string $canonicalRow): string

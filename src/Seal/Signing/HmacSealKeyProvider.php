@@ -52,4 +52,12 @@ final readonly class HmacSealKeyProvider implements AuditSealKeyProviderInterfac
     {
         return hash_equals($this->sign($payload), $signature);
     }
+
+    /**
+     * @return array{keyId: string, secret: string}
+     */
+    public function __debugInfo(): array
+    {
+        return ['keyId' => $this->keyId, 'secret' => '[redacted]'];
+    }
 }

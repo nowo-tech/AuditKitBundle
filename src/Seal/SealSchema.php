@@ -8,16 +8,17 @@ use Doctrine\DBAL\Schema\Schema;
 use Doctrine\DBAL\Types\Types;
 
 /**
- * Since 2.3: the three DBAL tables of the hash chain, named with the configured prefix (default `nowo_audit_`).
+ * Since 2.3: the DBAL tables of the hash chain, named with the configured prefix (default `nowo_audit_`).
  *
- * - `<prefix>seal`: one row per sealed action log row. `chain_seq` (bigint, primary key, 1, 2, 3, … without gaps),
- *   `action_log_id` (bigint, unique; no foreign key: a seal row outlives its log row), `prev_hash` / `row_hash`
- *   (char 64, lowercase hex), `row_salt` (char 64 hex, null once redacted or when no personal field is configured),
- *   `pii_digest` (char 64 hex, nullable), `algo` (string 8, `v1`), `sealed_at`, `redacted_at` (nullable).
- * - `<prefix>checkpoint`: `id`, `up_to_seq`, `head_hash`, `row_count`, `reason` (string 64), `actor` (string 191,
- *   nullable), `created_at`.
- * - `<prefix>anchor`: `id`, `head_seq`, `head_hash`, `row_count`, `algo`, `created_at`, `signature` (text, base64),
- *   `key_id`, `signature_algorithm` (nullable).
+ * - `<prefix>seal`: one entry per chain position. `chain_seq` (bigint, primary key, 1, 2, 3, … without gaps), `kind`
+ *   (`row`, `checkpoint` or `redaction`), `action_log_id` (bigint, unique, set for `row` entries only; no foreign key: a
+ *   seal row outlives its log row), `prev_hash` / `row_hash` (char 64, lowercase hex), `row_salt` (char 64 hex, null
+ *   once redacted or when no personal field is configured), `pii_digest` (char 64 hex, nullable), `algo` (`v1`),
+ *   `sealed_at`, `redacted_at` (nullable), `redacted_by` / `pruned_by` (bigint, nullable: the `chain_seq` of the
+ *   redaction / checkpoint entry that names this row), and for checkpoint / redaction entries `entry_reason`,
+ *   `entry_actor`, `entry_up_to`, `signature` (base64) and `key_id`.
+ * - `<prefix>anchor`: `id`, `head_seq`, `head_hash`, `row_count`, `checkpoint_count`, `redaction_count`, `algo`,
+ *   `created_at`, `signature` (base64), `key_id`, `signature_algorithm` (nullable).
  *
  * The bundle adds them to the schema generated from the mapping of the action log's entity manager
  * (`doctrine:migrations:diff`); hosts that build their schema otherwise call {@see self::addTo()}.
@@ -37,11 +38,6 @@ final readonly class SealSchema
         return $this->prefix . 'seal';
     }
 
-    public function checkpointTable(): string
-    {
-        return $this->prefix . 'checkpoint';
-    }
-
     public function anchorTable(): string
     {
         return $this->prefix . 'anchor';
@@ -53,7 +49,8 @@ final readonly class SealSchema
         if (!$schema->hasTable($this->sealTable())) {
             $seal = $schema->createTable($this->sealTable());
             $seal->addColumn('chain_seq', Types::BIGINT);
-            $seal->addColumn('action_log_id', Types::BIGINT);
+            $seal->addColumn('kind', Types::STRING, ['length' => 16, 'default' => SealAlgorithm::KIND_ROW]);
+            $seal->addColumn('action_log_id', Types::BIGINT, ['notnull' => false]);
             $seal->addColumn('prev_hash', Types::STRING, ['length' => 64, 'fixed' => true]);
             $seal->addColumn('row_hash', Types::STRING, ['length' => 64, 'fixed' => true]);
             $seal->addColumn('row_salt', Types::STRING, ['length' => 64, 'fixed' => true, 'notnull' => false]);
@@ -61,20 +58,18 @@ final readonly class SealSchema
             $seal->addColumn('algo', Types::STRING, ['length' => 8]);
             $seal->addColumn('sealed_at', Types::DATETIME_IMMUTABLE);
             $seal->addColumn('redacted_at', Types::DATETIME_IMMUTABLE, ['notnull' => false]);
+            $seal->addColumn('redacted_by', Types::BIGINT, ['notnull' => false]);
+            $seal->addColumn('pruned_by', Types::BIGINT, ['notnull' => false]);
+            $seal->addColumn('entry_reason', Types::STRING, ['length' => 64, 'notnull' => false]);
+            $seal->addColumn('entry_actor', Types::STRING, ['length' => 191, 'notnull' => false]);
+            $seal->addColumn('entry_up_to', Types::BIGINT, ['notnull' => false]);
+            $seal->addColumn('signature', Types::TEXT, ['notnull' => false]);
+            $seal->addColumn('key_id', Types::STRING, ['length' => 191, 'notnull' => false]);
             $seal->setPrimaryKey(['chain_seq']);
             $seal->addUniqueIndex(['action_log_id'], $this->prefix . 'seal_log_uniq');
-        }
-
-        if (!$schema->hasTable($this->checkpointTable())) {
-            $checkpoint = $schema->createTable($this->checkpointTable());
-            $checkpoint->addColumn('id', Types::INTEGER, ['autoincrement' => true]);
-            $checkpoint->addColumn('up_to_seq', Types::BIGINT);
-            $checkpoint->addColumn('head_hash', Types::STRING, ['length' => 64, 'fixed' => true]);
-            $checkpoint->addColumn('row_count', Types::BIGINT);
-            $checkpoint->addColumn('reason', Types::STRING, ['length' => 64]);
-            $checkpoint->addColumn('actor', Types::STRING, ['length' => 191, 'notnull' => false]);
-            $checkpoint->addColumn('created_at', Types::DATETIME_IMMUTABLE);
-            $checkpoint->setPrimaryKey(['id']);
+            $seal->addIndex(['kind', 'chain_seq'], $this->prefix . 'seal_kind_idx');
+            $seal->addIndex(['pruned_by', 'chain_seq'], $this->prefix . 'seal_pruned_idx');
+            $seal->addIndex(['redacted_by', 'chain_seq'], $this->prefix . 'seal_redacted_idx');
         }
 
         if (!$schema->hasTable($this->anchorTable())) {
@@ -83,6 +78,8 @@ final readonly class SealSchema
             $anchor->addColumn('head_seq', Types::BIGINT);
             $anchor->addColumn('head_hash', Types::STRING, ['length' => 64, 'fixed' => true]);
             $anchor->addColumn('row_count', Types::BIGINT);
+            $anchor->addColumn('checkpoint_count', Types::BIGINT);
+            $anchor->addColumn('redaction_count', Types::BIGINT);
             $anchor->addColumn('algo', Types::STRING, ['length' => 8]);
             $anchor->addColumn('created_at', Types::DATETIME_IMMUTABLE);
             $anchor->addColumn('signature', Types::TEXT, ['notnull' => false]);

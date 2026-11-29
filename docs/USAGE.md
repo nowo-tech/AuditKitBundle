@@ -734,7 +734,7 @@ Schedule three commands (cron or Symfony Scheduler; or dispatch `SealAuditChainM
 
 ```bash
 bin/console nowo:audit-kit:seal          # every minute (single run, never waits)
-bin/console nowo:audit-kit:verify        # nightly, from the latest checkpoint; --from=1 walks from genesis
+bin/console nowo:audit-kit:verify --from=1   # nightly, whole chain; --anchor=<file> checks a stored anchor
 bin/console nowo:audit-kit:anchor        # daily: prints the signed head anchor as JSON
 ```
 
@@ -745,9 +745,9 @@ use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
 use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
 
 // Before deleting log rows yourself (the bundle's purge command already does this):
-$checkpoints->checkpoint('project_history_clear', $userId, fn (): int => $repository->deleteForScope($scope));
+$checkpoints->checkpoint('project_history_clear', $userId, fn (callable $keepAlive): int => $repository->deleteForScope($scope));
 
-// Erasure: rewrite the personal fields, then name the rows; before deleting a user, redact its rows.
+// Erasure: rewrite the personal fields and name the rows in one transaction; before deleting a user, redact its rows.
 $redactor->redact($touchedIds);
 $redactor->redactInvolving($userId);
 ```

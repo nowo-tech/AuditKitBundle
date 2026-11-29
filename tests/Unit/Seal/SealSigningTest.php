@@ -20,6 +20,8 @@ final class SealSigningTest extends TestCase
         self::assertSame('k1', $provider->keyId());
         self::assertSame('hmac-sha256', $provider->algorithm());
         self::assertTrue($provider->verify('payload', $provider->sign('payload')));
+        self::assertSame(['keyId' => 'k1', 'secret' => '[redacted]'], $provider->__debugInfo());
+        self::assertStringNotContainsString(str_repeat('s', 32), print_r($provider, true));
         self::assertFalse($provider->verify('other', $provider->sign('payload')));
     }
 
@@ -40,7 +42,10 @@ final class SealSigningTest extends TestCase
         self::assertSame('ed25519', $fromSeed->algorithm());
         self::assertSame($fromSeed->publicKey(), $fromKey->publicKey());
 
+        self::assertSame(['keyId' => 'k2', 'secretKey' => '[redacted]'], $fromSeed->__debugInfo());
         $signature = $fromSeed->sign('payload');
+        self::assertTrue($fromSeed->verify('payload', $signature));
+        self::assertFalse($fromSeed->verify('other', $signature));
         self::assertTrue(Ed25519SealKeyProvider::verifyWithPublicKey('payload', $signature, $fromKey->publicKey()));
         self::assertFalse(Ed25519SealKeyProvider::verifyWithPublicKey('other', $signature, $fromKey->publicKey()));
         self::assertFalse(Ed25519SealKeyProvider::verifyWithPublicKey('payload', 'short', $fromKey->publicKey()));
@@ -51,6 +56,16 @@ final class SealSigningTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         new Ed25519SealKeyProvider('not base64!');
+    }
+
+    public function testEd25519RejectsAMismatchedKeyPair(): void
+    {
+        $secret = sodium_crypto_sign_secretkey(sodium_crypto_sign_seed_keypair(str_repeat("\x01", SODIUM_CRYPTO_SIGN_SEEDBYTES)));
+        $other  = sodium_crypto_sign_publickey(sodium_crypto_sign_seed_keypair(str_repeat("\x02", SODIUM_CRYPTO_SIGN_SEEDBYTES)));
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('not a valid key pair');
+        new Ed25519SealKeyProvider(base64_encode(substr($secret, 0, SODIUM_CRYPTO_SIGN_SEEDBYTES) . $other));
     }
 
     public function testEd25519RejectsAWrongLength(): void

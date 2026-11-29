@@ -253,10 +253,11 @@ class ActionLogRepository extends ServiceEntityRepository implements ActionLogRe
      * unit of work.
      *
      * @param array<BackedEnum|string>|null $actions only these actions (`null` = every action, `[]` = nothing)
+     * @param (callable(int $deletedSoFar): void)|null $afterBatch since 2.3, called after every deleted batch
      *
      * @return int number of deleted rows
      */
-    public function purgeBefore(DateTimeImmutable $before, ?array $actions, int $batchSize = self::DEFAULT_BATCH_SIZE): int
+    public function purgeBefore(DateTimeImmutable $before, ?array $actions, int $batchSize = self::DEFAULT_BATCH_SIZE, ?callable $afterBatch = null): int
     {
         if ($actions === []) {
             return 0;
@@ -278,7 +279,7 @@ class ActionLogRepository extends ServiceEntityRepository implements ActionLogRe
             $types['actions']  = ArrayParameterType::STRING;
         }
 
-        return KeysetDelete::run($connection, $table, implode(' AND ', $where), $params, $types, $batchSize, $idColumn);
+        return KeysetDelete::run($connection, $table, implode(' AND ', $where), $params, $types, $batchSize, $idColumn, $afterBatch);
     }
 
     /** Query builder (alias `a`) with every criteria filter applied, without ordering or pagination. */

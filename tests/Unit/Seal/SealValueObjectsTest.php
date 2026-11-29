@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\AuditKitBundle\Tests\Unit\Seal;
 
 use DateTimeImmutable;
+use InvalidArgumentException;
 use Nowo\AuditKitBundle\Seal\AuditCheckpoint;
 use Nowo\AuditKitBundle\Seal\BreakReason;
 use Nowo\AuditKitBundle\Seal\BrokenLink;
@@ -20,6 +21,7 @@ use Nowo\AuditKitBundle\Seal\SealFieldMap;
 use Nowo\AuditKitBundle\Seal\SealLockedException;
 use Nowo\AuditKitBundle\Seal\SealRecord;
 use Nowo\AuditKitBundle\Seal\VerificationResult;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -49,11 +51,13 @@ final class SealValueObjectsTest extends TestCase
 
     public function testAnchorPayloadAndArray(): void
     {
-        $anchor = new ChainAnchor('v1', 3, 'h', 3, new DateTimeImmutable('2026-11-29T00:00:00+00:00'), 'c2ln', 'k1', 'ed25519');
+        $anchor = new ChainAnchor('v1', 3, 'h', 2, new DateTimeImmutable('2026-11-29T00:00:00+00:00'), 'c2ln', 'k1', 'ed25519', 1, 0);
 
-        self::assertSame('{"algo":"v1","createdAt":"2026-11-29T00:00:00+00:00","headHash":"h","headSeq":3,"keyId":"k1","rowCount":3}', $anchor->payload());
+        self::assertSame('{"algo":"v1","checkpointCount":1,"createdAt":"2026-11-29T00:00:00+00:00","headHash":"h","headSeq":3,"keyId":"k1","redactionCount":0,"rowCount":2}', $anchor->payload());
         self::assertSame('ed25519', $anchor->toArray()['signatureAlgorithm']);
         self::assertSame('c2ln', $anchor->toArray()['signature']);
+        self::assertEquals($anchor, ChainAnchor::fromArray($anchor->toArray()));
+        self::assertEquals($anchor, ChainAnchor::fromArray(['createdAt' => '2026-11-29T01:00:00+01:00'] + $anchor->toArray()));
         self::assertSame($anchor, (new AuditChainAnchoredEvent($anchor))->anchor);
     }
 
@@ -65,11 +69,34 @@ final class SealValueObjectsTest extends TestCase
         self::assertNull($genesis->sealedAt);
 
         $at = new DateTimeImmutable();
-        self::assertSame('r', (new AuditCheckpoint(1, 2, 'h', 2, 'r', null, $at))->reason);
+        self::assertSame('r', (new AuditCheckpoint(3, 2, 'h', 1, 'r', null, $at))->reason);
         self::assertSame(5, (new SealRecord(5, 6, 'p', 'r', null, 'v1', $at, null))->chainSeq);
         self::assertSame(SealFieldMap::DEFAULT_PERSONAL, (new SealFieldMap())->personal);
         self::assertSame(3, (new SealAuditChainMessage(3))->limit);
         self::assertSame(2, (new VerifyAuditChainMessage(2, 4))->fromSeq);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, string}>
+     */
+    public static function invalidAnchors(): iterable
+    {
+        $valid = (new ChainAnchor('v1', 1, 'h', 1, new DateTimeImmutable('2026-11-29T00:00:00+00:00')))->toArray();
+
+        yield 'missing string' => [['algo' => null] + $valid, 'algo'];
+        yield 'missing integer' => [['headSeq' => '1'] + $valid, 'headSeq'];
+        yield 'bad optional' => [['signature' => 5] + $valid, 'signature'];
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    #[DataProvider('invalidAnchors')]
+    public function testAnchorFromArrayRejectsBadFields(array $data, string $field): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('"' . $field . '"');
+        ChainAnchor::fromArray($data);
     }
 
     public function testLockedExceptionCodes(): void

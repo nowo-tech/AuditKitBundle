@@ -18,7 +18,7 @@ final class SealFaults
 {
     public const CONCURRENT_ROW = "INSERT INTO nowo_audit_seal (chain_seq, action_log_id, prev_hash, row_hash, algo, sealed_at) SELECT COALESCE(MAX(chain_seq), 0) + 1, -1, 'x', 'x', 'v1', '2026-01-01 00:00:00' FROM nowo_audit_seal";
 
-    private const SEALER_INSERT = 'INSERT INTO nowo_audit_seal (chain_seq, action_log_id, prev_hash, row_hash, row_salt';
+    private const SEALER_INSERT = 'INSERT INTO nowo_audit_seal (chain_seq, kind, action_log_id, prev_hash, row_hash, row_salt';
 
     public ?Throwable $failure = null;
 

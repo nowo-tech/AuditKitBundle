@@ -32,6 +32,10 @@ final class SealStoreNormalizeTest extends TestCase
         self::assertSame('{"a":1,"b":2}', SealStore::normalize('{"b":2,"a":1}', Type::getType(Types::JSON), $platform));
         self::assertSame('{oops', SealStore::normalize('{oops', Type::getType(Types::JSON), $platform));
         self::assertSame('[1]', SealStore::normalize([1], Type::getType(Types::JSON), $platform));
+        self::assertNotSame(
+            SealStore::normalize('{"n":12345678901234567890}', Type::getType(Types::JSON), $platform),
+            SealStore::normalize('{"n":12345678901234567891}', Type::getType(Types::JSON), $platform),
+        );
 
         $stream = fopen('php://memory', 'r+');
         self::assertIsResource($stream);

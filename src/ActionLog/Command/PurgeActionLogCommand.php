@@ -102,8 +102,11 @@ final class PurgeActionLogCommand extends Command
                 // Since 2.3: with sealing on, a checkpoint at the chain head first, under the seal lock (none when
                 // nothing is deleted).
                 // @igor-ignore - checkpoint() only calls the closure while it holds the lock; it never keeps it.
-                $this->checkpoints->checkpoint(self::CHECKPOINT_REASON, null, static function () use ($repository, $cutoff, $actions, $batchSize, &$deleted): int {
-                    return $deleted = $repository->purgeBefore($cutoff, $actions, $batchSize);
+                $this->checkpoints->checkpoint(self::CHECKPOINT_REASON, null, static function (callable $keepAlive) use ($repository, $cutoff, $actions, $batchSize, &$deleted): int {
+                    // @igor-ignore - purgeBefore() only calls the callback between batches; it never keeps it.
+                    return $deleted = $repository->purgeBefore($cutoff, $actions, $batchSize, static function () use ($keepAlive): void {
+                        $keepAlive();
+                    });
                 });
             } else {
                 $deleted = $repository->purgeBefore($cutoff, $actions, $batchSize);

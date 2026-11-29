@@ -65,4 +65,22 @@ final class CanonicalFormTest extends TestCase
         self::assertNull(CanonicalForm::keys([]));
         self::assertNull(CanonicalForm::keys('x'));
     }
+
+    public function testEntryAndSetDigest(): void
+    {
+        self::assertSame(
+            '5:@algo2:v13:@at19:2026-01-01 00:00:005:@kind10:checkpoint4:@seq1:46:@up_to1:3',
+            CanonicalForm::entry(4, 'checkpoint', ['at' => '2026-01-01 00:00:00', 'reason' => null, 'up_to' => 3]),
+        );
+        self::assertSame(hash('sha256', "1\n3\n"), CanonicalForm::setDigest([1, 3]));
+        self::assertSame(hash('sha256', ''), CanonicalForm::setDigest([]));
+    }
+
+    public function testNumbersThatDoNotSurviveARoundTripAreTagged(): void
+    {
+        self::assertSame(
+            '{"a":{"$n":"12345678901234567890"},"b":1.5,"c":"x 1.50\\" 9","d":{"$n":"0.10000000000000001"},"e":-3,"f":{"$n":"1.50"},"g":{"$n":"1e2"},"h":[1.0],"i":{"$n":"-0"}}',
+            CanonicalForm::tagNumbers('{"a":12345678901234567890,"b":1.5,"c":"x 1.50\\" 9","d":0.10000000000000001,"e":-3,"f":1.50,"g":1e2,"h":[1.0],"i":-0}'),
+        );
+    }
 }

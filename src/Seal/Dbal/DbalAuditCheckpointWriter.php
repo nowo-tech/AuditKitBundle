@@ -4,12 +4,19 @@ declare(strict_types=1);
 
 namespace Nowo\AuditKitBundle\Seal\Dbal;
 
+use Doctrine\DBAL\ArrayParameterType;
+use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use InvalidArgumentException;
 use Nowo\AuditKitBundle\Seal\AuditCheckpoint;
 use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
+use Nowo\AuditKitBundle\Seal\AuditSealKeyProviderInterface;
+use Nowo\AuditKitBundle\Seal\SealAlgorithm;
+use Nowo\AuditKitBundle\Seal\SealLockedException;
+use Symfony\Component\Lock\LockInterface;
 
-use function is_int;
+use function array_map;
+use function intval;
 use function mb_substr;
 use function strlen;
 
@@ -20,9 +27,12 @@ use function strlen;
  */
 final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterInterface
 {
+    public const LOCK_LOST = 'The seal lock expired while the rows were deleted: they are deleted but not recorded yet. Run a checkpoint without a delete to record them.';
+
     public function __construct(
         private SealStore $store,
         private SealLock $lock,
+        private ?AuditSealKeyProviderInterface $keys = null,
     ) {
     }
 
@@ -34,35 +44,76 @@ final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterI
 
         $lock = $this->lock->acquire();
         try {
-            $connection = $this->store->table()->connection;
-            $head       = $this->store->head($connection);
-            $createdAt  = $this->store->now();
+            $table      = $this->store->table();
             $actorValue = $actor === null ? null : mb_substr((string) $actor, 0, 191);
-            $table      = $this->store->schema()->checkpointTable();
 
-            $connection->insert($table, [
-                'up_to_seq'  => $head->chainSeq,
-                'head_hash'  => $head->hash,
-                'row_count'  => $head->chainSeq,
-                'reason'     => $reason,
-                'actor'      => $actorValue,
-                'created_at' => SealStore::timestampParameter($createdAt, $connection->getDatabasePlatform()),
-            ]);
-            $checkpoint = new AuditCheckpoint((int) $connection->lastInsertId(), $head->chainSeq, $head->hash, $head->chainSeq, $reason, $actorValue, $createdAt);
-
+            $alreadyMissing = [];
             if ($delete !== null) {
-                $deleted = $delete($checkpoint);
-                if (is_int($deleted) && $deleted === 0) {
-                    // Nothing was pruned: the checkpoint would only hide history from verification.
-                    $connection->delete($table, ['id' => $checkpoint->id], ['id' => ParameterType::INTEGER]);
-
-                    return null;
-                }
+                // Rows missing before the delete were not removed by it: they stay unexcused.
+                $alreadyMissing = $this->missingUnmarked($table, $this->store->head($table->connection)->chainSeq);
+                $delete(static function () use ($lock): void {
+                    $lock->refresh();
+                });
+                $this->ensureHeld($lock);
             }
 
-            return $checkpoint;
+            // @igor-ignore - transactional() only runs the closure; appendEntry() writes to the database, SealStore holds no state.
+            return $table->connection->transactional(function (Connection $connection) use ($table, $reason, $actorValue, $alreadyMissing, $delete): ?AuditCheckpoint {
+                $head  = $this->store->head($connection);
+                $entry = $head->chainSeq + 1;
+
+                $sql    = 'UPDATE ' . $this->store->schema()->sealTable() . ' SET pruned_by = ? WHERE ' . $this->missingCondition($table);
+                $params = [$entry, $head->chainSeq];
+                $types  = [ParameterType::INTEGER, ParameterType::INTEGER];
+                if ($alreadyMissing !== []) {
+                    $sql .= ' AND chain_seq NOT IN (?)';
+                    $params[] = $alreadyMissing;
+                    $types[]  = ArrayParameterType::INTEGER;
+                }
+
+                $pruned = (int) $connection->executeStatement($sql, $params, $types);
+                if ($delete !== null && $pruned === 0) {
+                    return null;
+                }
+
+                // @igor-ignore - transactional() only runs the closure; appendEntry() writes to the database, SealStore holds no state.
+                $written = $this->store->appendEntry($connection, $head, SealAlgorithm::KIND_CHECKPOINT, $reason, $actorValue, $head->chainSeq, $this->keys);
+
+                return new AuditCheckpoint($written->chainSeq, $head->chainSeq, $head->hash, $pruned, $reason, $actorValue, $written->sealedAt ?? $this->store->now());
+            });
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * Seal rows up to `$upTo` whose log row is gone and that no checkpoint names yet.
+     *
+     * @return list<int>
+     */
+    private function missingUnmarked(ActionLogTable $table, int $upTo): array
+    {
+        return array_map(intval(...), $table->connection->fetchFirstColumn(
+            'SELECT chain_seq FROM ' . $this->store->schema()->sealTable() . ' WHERE ' . $this->missingCondition($table),
+            [$upTo],
+            [ParameterType::INTEGER],
+        ));
+    }
+
+    /** Row entries up to the bound parameter whose log row is gone and that no checkpoint names. */
+    private function missingCondition(ActionLogTable $table): string
+    {
+        return "kind = 'row' AND pruned_by IS NULL AND chain_seq <= ? AND NOT EXISTS (SELECT 1 FROM " . $table->table
+            . ' l WHERE l.' . $table->idColumn . ' = action_log_id)';
+    }
+
+    /** After a long delete: a lock lost meanwhile means another writer may have sealed rows the delete removed. */
+    private function ensureHeld(LockInterface $lock): void
+    {
+        if (!$lock->isAcquired() || $lock->isExpired()) {
+            throw new SealLockedException(5, self::LOCK_LOST, true);
+        }
+
+        $lock->refresh();
     }
 }

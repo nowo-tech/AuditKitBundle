@@ -4,25 +4,16 @@ declare(strict_types=1);
 
 namespace Nowo\AuditKitBundle\Tests\Integration\Seal;
 
-use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\MariaDB1060Platform;
 use Doctrine\DBAL\Platforms\MySQL80Platform;
 use Doctrine\DBAL\Platforms\MySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Schema\Schema;
-use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\Event\GenerateSchemaEventArgs;
-use Doctrine\ORM\Tools\SchemaTool;
 use InvalidArgumentException;
 use Nowo\AuditKitBundle\ActionLog\Command\PurgeActionLogCommand;
-use Nowo\AuditKitBundle\Seal\AuditChainAnchorInterface;
-use Nowo\AuditKitBundle\Seal\AuditChainReaderInterface;
-use Nowo\AuditKitBundle\Seal\AuditChainVerifierInterface;
 use Nowo\AuditKitBundle\Seal\AuditCheckpoint;
-use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
-use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
-use Nowo\AuditKitBundle\Seal\AuditSealerInterface;
 use Nowo\AuditKitBundle\Seal\BreakReason;
 use Nowo\AuditKitBundle\Seal\BrokenLink;
 use Nowo\AuditKitBundle\Seal\CanonicalForm;
@@ -44,18 +35,12 @@ use Nowo\AuditKitBundle\Seal\Signing\Ed25519SealKeyProvider;
 use Nowo\AuditKitBundle\Seal\Signing\HmacSealKeyProvider;
 use Nowo\AuditKitBundle\Seal\VerificationResult;
 use Nowo\AuditKitBundle\Tests\Integration\Kernel\Entity\KernelActionLog;
-use Nowo\AuditKitBundle\Tests\Integration\Kernel\Entity\KernelUser;
 use Nowo\AuditKitBundle\Tests\Support\LockFailures;
-use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionMethod;
 use RuntimeException;
 use stdClass;
-use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Tester\CommandTester;
-use Symfony\Component\Filesystem\Filesystem;
-use Symfony\Component\Lock\LockFactory;
-use Symfony\Component\Lock\LockInterface;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Stamp\HandledStamp;
 use Throwable;
@@ -72,21 +57,8 @@ use function sodium_crypto_sign_secretkey;
  * checkpoints under the seal lock (purge included), redaction, anchors, commands and messages. The kernel is kept
  * alive across calls (FrankenPHP worker mode without reset).
  */
-final class SealKernelTest extends TestCase
+final class SealKernelTest extends SealKernelTestCase
 {
-    private SealTestKernel $kernel;
-
-    private EntityManagerInterface $em;
-
-    private Connection $connection;
-
-    protected function tearDown(): void
-    {
-        if (isset($this->kernel)) {
-            $this->kernel->shutdown();
-        }
-    }
-
     public function testSealsRowsInIdOrderAndVerifies(): void
     {
         $this->boot();
@@ -255,36 +227,43 @@ final class SealKernelTest extends TestCase
         $this->sealer()->seal();
         $later = $this->log(1, $alice);
 
-        $checkpoint = $this->checkpoints()->checkpoint('project_history_clear', 42, function (AuditCheckpoint $checkpoint) use ($ids): int {
+        $keptAlive  = 0;
+        $checkpoint = $this->checkpoints()->checkpoint('project_history_clear', 42, function (callable $keepAlive) use ($ids, &$keptAlive): int {
             // While the lock is held the sealer cannot run.
             self::assertTrue($this->sealer()->seal()->locked);
+            $keepAlive();
+            ++$keptAlive;
 
             return (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id IN (?, ?, ?)', [$ids[0], $ids[2], $ids[4]]);
         });
 
+        self::assertSame(1, $keptAlive);
         self::assertInstanceOf(AuditCheckpoint::class, $checkpoint);
+        self::assertSame(6, $checkpoint->chainSeq);
         self::assertSame(5, $checkpoint->upToSeq);
-        self::assertSame(5, $checkpoint->rowCount);
+        self::assertSame(3, $checkpoint->prunedCount);
         self::assertSame('42', $checkpoint->actor);
         self::assertSame('project_history_clear', $checkpoint->reason);
-        self::assertSame($this->reader()->head()->hash, $checkpoint->headHash);
+        self::assertSame($this->connection->fetchOne('SELECT row_hash FROM nowo_audit_seal WHERE chain_seq = 5'), $checkpoint->headHash);
+        self::assertSame(['1', '3', '5'], array_map(strval(...), $this->connection->fetchFirstColumn('SELECT chain_seq FROM nowo_audit_seal WHERE pruned_by = 6 ORDER BY chain_seq')));
 
         self::assertSame(1, $this->sealer()->seal()->sealed);
         self::assertSame($later[0], $this->reader()->head()->actionLogId);
+        self::assertSame(7, $this->reader()->head()->chainSeq);
 
         $default = $this->verifier()->verify();
         self::assertTrue($default->ok);
         self::assertSame(6, $default->checkedFrom);
-        self::assertSame(1, $default->rowsChecked);
+        self::assertSame(2, $default->rowsChecked);
 
-        // Full walk from genesis: missing rows up to the checkpoint are accepted.
+        // Full walk from genesis: only the rows the checkpoint names may be missing.
         $progress = [];
         $full     = $this->verifier()->verify(1, null, static function (int $checkedTo, int $head) use (&$progress): void {
             $progress[] = [$checkedTo, $head];
         });
         self::assertTrue($full->ok);
-        self::assertSame(6, $full->rowsChecked);
-        self::assertSame([[6, 6]], $progress);
+        self::assertSame(7, $full->rowsChecked);
+        self::assertSame([[7, 7]], $progress);
 
         // From the middle: the previous row's hash is read from the seal table.
         self::assertTrue($this->verifier()->verify(3, 2)->ok);
@@ -292,8 +271,13 @@ final class SealKernelTest extends TestCase
 
         $latest = $this->reader()->latestCheckpoint();
         self::assertNotNull($latest);
-        self::assertSame($checkpoint->id, $latest->id);
+        self::assertSame(6, $latest->chainSeq);
+        self::assertSame(3, $latest->prunedCount);
         self::assertCount(1, $this->reader()->checkpoints());
+
+        // ZEK-AK-H1: a row kept by the purge and deleted afterwards is not excused, also on a full walk.
+        $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[1]]);
+        self::assertEquals(new BrokenLink(2, $ids[1], BreakReason::RowMissing), $this->verifier()->verify(1)->firstBroken);
     }
 
     public function testAMissingPreviousSealRowFailsTheFirstRowOfARange(): void
@@ -502,7 +486,7 @@ final class SealKernelTest extends TestCase
 
     public function testNoPersonalFieldsMeansNoSaltAndNoDigest(): void
     {
-        $this->boot(['fields' => ['plain' => ['id', 'action', 'createdAt', 'unknownField'], 'keys' => [], 'personal' => []]]);
+        $this->boot(['fields' => ['plain' => ['id', 'action', 'createdAt', 'actorId'], 'keys' => [], 'personal' => []]]);
         $ids = $this->log(2, $this->user('alice'));
         $this->sealer()->seal();
 
@@ -683,153 +667,7 @@ final class SealKernelTest extends TestCase
 
         $tables = $this->connection->createSchemaManager()->listTableNames();
         self::assertContains('audit_chain_seal', $tables);
-        self::assertContains('audit_chain_checkpoint', $tables);
         self::assertContains('audit_chain_anchor', $tables);
         self::assertTrue($this->verifier()->verify()->ok);
-    }
-
-    /**
-     * @param array<string, mixed> $sealing
-     */
-    private function boot(array $sealing = []): void
-    {
-        (new Filesystem())->remove(sys_get_temp_dir() . '/nowo-audit-kit-seal-kernel');
-        $this->kernel = new SealTestKernel($sealing);
-        $this->kernel->boot();
-
-        $em = $this->kernel->getContainer()->get('doctrine.orm.entity_manager');
-        self::assertInstanceOf(EntityManagerInterface::class, $em);
-        $this->em         = $em;
-        $this->connection = $em->getConnection();
-        (new SchemaTool($em))->createSchema($em->getMetadataFactory()->getAllMetadata());
-    }
-
-    private function user(string $name): KernelUser
-    {
-        $user = new KernelUser($name);
-        $this->em->persist($user);
-        $this->em->flush();
-
-        return $user;
-    }
-
-    /**
-     * @return list<int>
-     */
-    private function log(int $count, KernelUser $actor, string $action = 'item.saved'): array
-    {
-        $ids = [];
-        for ($i = 0; $i < $count; ++$i) {
-            $row = (new KernelActionLog())->setAction($action)->setActor($actor)->setIpAddress('10.0.0.' . $i)->setContext(['n' => $i]);
-            $this->em->persist($row);
-            $this->em->flush();
-            $ids[] = (int) $row->getId();
-        }
-
-        return $ids;
-    }
-
-    private function bulkInsert(int $count): void
-    {
-        $this->connection->beginTransaction();
-        for ($i = 0; $i < $count; $i += 500) {
-            $values = [];
-            $params = [];
-            for ($j = $i; $j < min($count, $i + 500); ++$j) {
-                $values[] = '(?, ?, ?, ?, ?)';
-                $params[] = 'bulk.row';
-                $params[] = '{"n":' . $j . '}';
-                $params[] = 'scope-' . ($j % 7);
-                $params[] = '10.1.0.' . ($j % 250);
-                $params[] = '2026-01-01 10:00:00';
-            }
-            $this->connection->executeStatement('INSERT INTO kernel_action_log (action, context, scope, ip_address, created_at) VALUES ' . implode(', ', $values), $params);
-        }
-        $this->connection->commit();
-    }
-
-    private function faults(): SealFaults
-    {
-        $faults = $this->kernel->getContainer()->get(SealFaults::class);
-        self::assertInstanceOf(SealFaults::class, $faults);
-
-        return $faults;
-    }
-
-    private function holdSealLock(): LockInterface
-    {
-        $factory = $this->kernel->getContainer()->get('test.seal_lock_factory');
-        self::assertInstanceOf(LockFactory::class, $factory);
-        $lock = $factory->createLock('nowo_audit_kit.seal.nowo_audit_', 300);
-        self::assertTrue($lock->acquire());
-
-        return $lock;
-    }
-
-    /**
-     * @return list<object>
-     */
-    private function events(): array
-    {
-        $recorder = $this->kernel->getContainer()->get(SealEventRecorder::class);
-        self::assertInstanceOf(SealEventRecorder::class, $recorder);
-
-        return $recorder->events;
-    }
-
-    private function application(): Application
-    {
-        $application = new Application($this->kernel);
-        $application->setAutoExit(false);
-
-        return $application;
-    }
-
-    private function sealer(): AuditSealerInterface
-    {
-        $service = $this->kernel->getContainer()->get('test.seal.sealer');
-        self::assertInstanceOf(AuditSealerInterface::class, $service);
-
-        return $service;
-    }
-
-    private function verifier(): AuditChainVerifierInterface
-    {
-        $service = $this->kernel->getContainer()->get('test.seal.verifier');
-        self::assertInstanceOf(AuditChainVerifierInterface::class, $service);
-
-        return $service;
-    }
-
-    private function checkpoints(): AuditCheckpointWriterInterface
-    {
-        $service = $this->kernel->getContainer()->get('test.seal.checkpoints');
-        self::assertInstanceOf(AuditCheckpointWriterInterface::class, $service);
-
-        return $service;
-    }
-
-    private function redactor(): AuditRedactorInterface
-    {
-        $service = $this->kernel->getContainer()->get('test.seal.redactor');
-        self::assertInstanceOf(AuditRedactorInterface::class, $service);
-
-        return $service;
-    }
-
-    private function reader(): AuditChainReaderInterface
-    {
-        $service = $this->kernel->getContainer()->get('test.seal.reader');
-        self::assertInstanceOf(AuditChainReaderInterface::class, $service);
-
-        return $service;
-    }
-
-    private function anchor(): AuditChainAnchorInterface
-    {
-        $service = $this->kernel->getContainer()->get('test.seal.anchor');
-        self::assertInstanceOf(AuditChainAnchorInterface::class, $service);
-
-        return $service;
     }
 }

@@ -218,16 +218,18 @@ delete), so you can inject them without nullables. No table, command or handler 
 | `sealing.settle_seconds` | int | `2` | Rows younger than this (`created_at`) wait for the next run. |
 | `sealing.lookback_ids` | int | `10000` | Ids below the highest sealed id still searched for unsealed rows (late commits). |
 | `sealing.start_after_id` | int\|null | `null` | Never seal log rows with an id up to this value (`null`: rows written before 2.3 are sealed too, oldest first). |
+| `sealing.unsealed_grace_seconds` | int | `3600` | Verification reports `unsealed_row` for a log row without a seal row older than `settle_seconds` plus this, below the look-back window, or dated further in the future than this; the sealer seals such future-dated rows at once. |
 | `sealing.verify_batch_size` | int | `1000` | Seal rows read per verification batch. |
 | `sealing.lock_factory` | service id | `lock.factory` | Symfony Lock factory. Use a store shared by every server (e.g. Redis or DBAL) in production; flock is fine on one host. |
 | `sealing.lock_key` | string\|null | `null` | Key of the **one** lock used by `seal()`, `checkpoint()`, `redact()` and `redactInvolving()` (`null`: `nowo_audit_kit.seal.<table_prefix>`). |
 | `sealing.lock_ttl` | int | `300` | Lock TTL in seconds, refreshed after each batch. |
 | `sealing.lock_wait_seconds` | int | `30` | How long `checkpoint()`, `redact()` and `redactInvolving()` wait for the lock before `SealLockedException` (`CONFLICT_001`). The sealer never waits. |
+| `sealing.fields.*` | — | — | A name the entity does not map fails at first use, unless it is a shipped default. |
 | `sealing.fields.plain` | list | `[action, scope, correlationId, causedBy, createdAt]` | Properties hashed as they are. |
 | `sealing.fields.keys` | list | `[changes]` | JSON properties whose top-level keys are hashed as plain values. |
 | `sealing.fields.personal` | list | `[actor, actorId, subject, subjectId, ipAddress, context, changes]` | Properties hashed only through `pii_digest`. |
-| `sealing.signing.algorithm` | `none`\|`hmac-sha256`\|`ed25519` | `none` | Signature of head anchors. |
-| `sealing.signing.key` | string\|null | `null` | HMAC secret (≥ 32 bytes) or base64 Ed25519 secret key / seed. Use a secret (`%env(...)%`). |
+| `sealing.signing.algorithm` | `none`\|`hmac-sha256`\|`ed25519` | `none` | Signature of head anchors and of checkpoint / redaction entries (verification then requires it). Use a key in production: without one a database writer can append a forged checkpoint after the latest anchor. |
+| `sealing.signing.key` | string\|null | `null` | HMAC secret (≥ 32 bytes) or base64 Ed25519 secret key (public half must match its seed) / seed. Use a secret (`%env(...)%`). |
 | `sealing.signing.key_id` | string | `default` | Stored with each anchor. |
 | `sealing.signing.service` | service id\|null | `null` | Your `AuditSealKeyProviderInterface` (overrides algorithm / key). |
 

@@ -10,7 +10,8 @@ use function max;
 
 /**
  * Since 2.3: what every chain port resolves to while `sealing.enabled` is off, so hosts inject the ports without
- * nullables. Nothing is sealed or stored: the chain is always empty, verification is an empty successful run,
+ * nullables. Nothing is sealed or stored: the chain is always empty, verification (also of an anchor) is an empty
+ * successful run,
  * {@see self::checkpoint()} only runs the delete, redaction redacts nothing, and {@see self::enabled()} is false.
  *
  * @since 2.3.0
@@ -29,10 +30,18 @@ final readonly class NullAuditChain implements AuditSealerInterface, AuditChainV
         return new VerificationResult(true, max(1, $fromSeq ?? 1), 0, 0, 0, SealAlgorithm::GENESIS_HASH, null, $now, $now);
     }
 
+    public function verifyAnchor(ChainAnchor $anchor): VerificationResult
+    {
+        $now = new DateTimeImmutable();
+
+        return new VerificationResult(true, $anchor->headSeq, 0, 0, 0, SealAlgorithm::GENESIS_HASH, null, $now, $now);
+    }
+
     public function checkpoint(string $reason, int|string|null $actor = null, ?callable $delete = null): ?AuditCheckpoint
     {
         if ($delete !== null) {
-            $delete(new AuditCheckpoint(0, 0, SealAlgorithm::GENESIS_HASH, 0, $reason, $actor === null ? null : (string) $actor, new DateTimeImmutable()));
+            $delete(static function (): void {
+            });
         }
 
         return null;

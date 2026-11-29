@@ -386,7 +386,7 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
      * Since 2.3: the hash chain. Every port is always resolvable: {@see NullAuditChain} while `sealing.enabled` is off,
      * the DBAL services when it is on (which needs the action log and symfony/lock).
      *
-     * @param array{enabled: bool, table_prefix: string, batch_size: int, settle_seconds: int, lookback_ids: int, start_after_id: ?int, verify_batch_size: int, lock_factory: string, lock_key: ?string, lock_ttl: int, lock_wait_seconds: int, fields: array{plain: list<string>, keys: list<string>, personal: list<string>}, signing: array{algorithm: string, key: ?string, key_id: string, service: ?string}} $config
+     * @param array{enabled: bool, table_prefix: string, batch_size: int, settle_seconds: int, lookback_ids: int, start_after_id: ?int, unsealed_grace_seconds: int, verify_batch_size: int, lock_factory: string, lock_key: ?string, lock_ttl: int, lock_wait_seconds: int, fields: array{plain: list<string>, keys: list<string>, personal: list<string>}, signing: array{algorithm: string, key: ?string, key_id: string, service: ?string}} $config
      */
     private function loadSealing(array $config, ContainerBuilder $container): void
     {
@@ -440,15 +440,16 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
         $lock       = new Reference(SealLock::class);
         $dispatcher = new Reference('event_dispatcher', ContainerInterface::NULL_ON_INVALID_REFERENCE);
         $logger     = new Reference('logger', ContainerInterface::NULL_ON_INVALID_REFERENCE);
+        $keys       = $this->sealKeyProvider($config['signing'], $container);
         $container->register(DbalAuditSealer::class, DbalAuditSealer::class)
-            ->setArguments([$store, $lock, $config['batch_size'], $config['settle_seconds'], $config['lookback_ids'], $config['start_after_id']]);
+            ->setArguments([$store, $lock, $config['batch_size'], $config['settle_seconds'], $config['lookback_ids'], $config['start_after_id'], $config['unsealed_grace_seconds']]);
         $container->register(DbalAuditChainVerifier::class, DbalAuditChainVerifier::class)
-            ->setArguments([$store, $config['verify_batch_size'], $dispatcher, $logger]);
-        $container->register(DbalAuditCheckpointWriter::class, DbalAuditCheckpointWriter::class)->setArguments([$store, $lock]);
-        $container->register(DbalAuditRedactor::class, DbalAuditRedactor::class)->setArguments([$store, $lock]);
+            ->setArguments([$store, $config['verify_batch_size'], $dispatcher, $logger, $keys, $config['settle_seconds'], $config['lookback_ids'], $config['start_after_id'], $config['unsealed_grace_seconds']]);
+        $container->register(DbalAuditCheckpointWriter::class, DbalAuditCheckpointWriter::class)->setArguments([$store, $lock, $keys]);
+        $container->register(DbalAuditRedactor::class, DbalAuditRedactor::class)->setArguments([$store, $lock, $keys]);
         $container->register(DbalAuditChainReader::class, DbalAuditChainReader::class)->setArguments([$store, $config['start_after_id']]);
         $container->register(DbalAuditChainAnchor::class, DbalAuditChainAnchor::class)
-            ->setArguments([$store, $this->sealKeyProvider($config['signing'], $container), $dispatcher, $logger]);
+            ->setArguments([$store, $keys, $dispatcher, $logger]);
         foreach ($ports as $port => $service) {
             $container->setAlias($port, $service);
         }
