@@ -13,15 +13,18 @@ use Psr\Log\LoggerInterface;
  *
  * - `seal()`, `verify()`, `verifyAnchor()`, `anchor()`: no-op (nothing sealed, an empty successful run, an unsigned
  *   genesis anchor that is not stored); the last three log the warning `audit.chain.inactive`;
- * - `checkpoint()`: only runs the host delete and writes no checkpoint entry (returns null);
+ * - `checkpoint()` with a delete: **delegates** (since ZES-AK-L2), like redaction: under the seal lock it runs the
+ *   delete and records exactly the sealed rows it removed in a signed checkpoint entry, or writes nothing (null) when
+ *   none was sealed; without a delete it is a no-op (null);
  * - `redact()` / `redactInvolving()`: **always** delegate (erasure is a legal duty, and the salt of a sealed row must
  *   go): they mark the sealed rows and append their signed redaction entry, so verification still passes once the
  *   chain is active again. Rows not sealed yet need nothing, as when active;
  * - the reader answers an empty chain and `enabled()` is false.
  *
  * The production guard ({@see SealActivation::assertSigned()}) runs first on every active call that writes or verifies
- * chain entries. Redaction is guarded by the DBAL redactor itself, active or not, and only when it would append an
- * entry, so an erasure that writes nothing to the chain never throws. No state is kept here (FrankenPHP worker mode).
+ * chain entries. While inactive, redaction and deletes are guarded by the DBAL redactor and checkpoint writer
+ * themselves, and only when they could write an entry, so an erasure or purge that cannot write to the chain never
+ * throws. No state is kept here (FrankenPHP worker mode).
  *
  * @since 2.4.0
  */
@@ -69,9 +72,14 @@ final readonly class SwitchableAuditChain implements AuditSealerInterface, Audit
 
     public function checkpoint(string $reason, int|string|null $actor = null, ?callable $delete = null): ?AuditCheckpoint
     {
-        return $this->ready()
-            ? $this->checkpoints->checkpoint($reason, $actor, $delete)
-            : $this->inactive->checkpoint($reason, $actor, $delete);
+        if ($this->ready() || $delete !== null) {
+            // ZES-AK-L2: a delete goes through the DBAL writer even while inactive (seal lock, exactly the sealed rows
+            // it removed recorded, nothing written when none was sealed). It runs the production guard itself.
+            return $this->checkpoints->checkpoint($reason, $actor, $delete);
+        }
+
+        // An acknowledgement without a delete is for an active chain (verify first); nothing to record while inactive.
+        return $this->inactive->checkpoint($reason, $actor);
     }
 
     public function redact(array $actionLogIds): int

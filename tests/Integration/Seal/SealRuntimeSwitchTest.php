@@ -23,6 +23,7 @@ use Nowo\AuditKitBundle\Seal\Command\VerifyAuditChainCommand;
 use Nowo\AuditKitBundle\Seal\Messenger\SealAuditChainMessage;
 use Nowo\AuditKitBundle\Seal\SealActivation;
 use Nowo\AuditKitBundle\Seal\SealAlgorithm;
+use Nowo\AuditKitBundle\Seal\SealLockedException;
 use Nowo\AuditKitBundle\Seal\SealNotReadyException;
 use Nowo\AuditKitBundle\Seal\SealRunResult;
 use Nowo\AuditKitBundle\Seal\SwitchableAuditChain;
@@ -156,7 +157,7 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         self::assertTrue($this->verifier()->verify(1)->ok);
     }
 
-    public function testPurgeWhileInactiveDeletesWithoutACheckpoint(): void
+    public function testPurgeWhileInactiveOnANeverSealedChainWritesNothing(): void
     {
         $_SERVER[self::ENV] = '0';
         $this->boot(['active' => '%env(bool:' . self::ENV . ')%']);
@@ -167,6 +168,23 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         self::assertSame(0, $tester->execute(['--action' => ['page.viewed']]));
         self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM kernel_action_log'));
         self::assertSame(0, $this->sealCount());
+    }
+
+    /** ZES-AK-L2: the nightly purge while inactive records the sealed rows it removed, like redaction does. */
+    public function testPurgeWhileInactiveRecordsTheSealedRowsItRemoved(): void
+    {
+        $_SERVER[self::ENV] = '0';
+        $this->boot(['active' => '%env(bool:' . self::ENV . ')%']);
+        $old = $this->log(3, $this->user('alice'), 'page.viewed');
+        self::assertSame(3, $this->dbalSealer()->seal()->sealed);
+        $this->connection->executeStatement("UPDATE kernel_action_log SET created_at = '2000-01-01 00:00:00' WHERE id IN (?, ?)", [$old[0], $old[1]]);
+
+        $tester = new CommandTester($this->application()->find(PurgeActionLogCommand::NAME));
+        self::assertSame(0, $tester->execute(['--action' => ['page.viewed']]));
+        self::assertSame(1, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM kernel_action_log'));
+        self::assertSame(['row', 'row', 'row', 'checkpoint'], $this->kinds());
+        self::assertSame(2, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM nowo_audit_seal WHERE pruned_by = 4'));
+        self::assertSame(PurgeActionLogCommand::CHECKPOINT_REASON, $this->connection->fetchOne('SELECT entry_reason FROM nowo_audit_seal WHERE chain_seq = 4'));
     }
 
     /**
@@ -198,30 +216,112 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
     }
 
     /**
-     * A delete while inactive writes no checkpoint: once active, verify names the missing row until a checkpoint
-     * without a delete acknowledges it.
+     * ZES-AK-L2: a delete while inactive is recorded by a checkpoint naming exactly the sealed rows it removed, so the
+     * chain verifies once active again without an acknowledging checkpoint.
      */
-    public function testADeleteWhileInactiveNeedsAnAcknowledgingCheckpoint(): void
+    public function testADeleteWhileInactiveIsRecorded(): void
     {
         $this->boot();
         $ids = $this->log(3, $this->user('alice'));
         $this->sealer()->seal();
 
-        $deleted = false;
-        self::assertNull($this->inactiveChain()->checkpoint('project_history_clear', 7, function (callable $keepAlive) use ($ids, &$deleted): int {
+        $deleted    = false;
+        $checkpoint = $this->inactiveChain()->checkpoint('project_history_clear', 7, function (callable $keepAlive) use ($ids, &$deleted): int {
             $keepAlive();
             $deleted = true;
 
             return (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[1]]);
-        }));
+        });
         self::assertTrue($deleted);
-        self::assertSame(['row', 'row', 'row'], $this->kinds());
-
-        self::assertEquals(new BrokenLink(2, $ids[1], BreakReason::RowMissing), $this->verifier()->verify(1)->firstBroken);
-        $checkpoint = $this->checkpoints()->checkpoint('deleted_while_inactive', 'ops');
         self::assertNotNull($checkpoint);
         self::assertSame(1, $checkpoint->prunedCount);
+        self::assertSame('7', $checkpoint->actor);
+        self::assertSame(['row', 'row', 'row', 'checkpoint'], $this->kinds());
         self::assertTrue($this->verifier()->verify(1)->ok);
+
+        // Without a delete there is nothing to record while inactive (an acknowledgement belongs to an active chain).
+        self::assertNull($this->inactiveChain()->checkpoint('noop'));
+        self::assertSame(4, $this->sealCount());
+    }
+
+    /** ZES-AK-L2: an inactive delete takes the seal lock; a busy lock refuses it before the delete runs. */
+    public function testADeleteWhileInactiveWaitsForTheSealLock(): void
+    {
+        $this->boot();
+        $this->log(1, $this->user('alice'));
+        $this->sealer()->seal();
+
+        $lock    = $this->holdSealLock();
+        $deleted = false;
+        try {
+            $this->inactiveChain()->checkpoint('x', null, static function () use (&$deleted): int {
+                $deleted = true;
+
+                return 0;
+            });
+            self::fail('SealLockedException expected');
+        } catch (SealLockedException $locked) {
+            self::assertFalse($locked->committed);
+        } finally {
+            $lock->release();
+        }
+        self::assertFalse($deleted);
+    }
+
+    /**
+     * ZES-AK-L2, mixed fleet: web workers with `active` false and a cron with `active` true share the lock and the
+     * chain. The inactive purge records the sealed row it removed, the active sealer seals what is left, and the chain
+     * verifies without a repair.
+     */
+    public function testMixedActiveFleetKeepsTheChainVerifiable(): void
+    {
+        $this->boot();
+        $alice  = $this->user('alice');
+        $sealed = $this->log(3, $alice);
+        self::assertSame(3, $this->sealer()->seal()->sealed);
+        $fresh = $this->log(2, $alice);
+
+        $web        = $this->inactiveChain();
+        $checkpoint = $web->checkpoint('retention_purge', null, fn (): int => (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id IN (?, ?)', [$sealed[1], $fresh[0]]));
+        self::assertNotNull($checkpoint);
+        self::assertSame(1, $checkpoint->prunedCount, 'Only the sealed row is named; the unsealed one needs nothing.');
+        self::assertSame(1, $web->redact([$sealed[0]]));
+
+        // The cron (active) seals the row left over and the whole chain verifies.
+        self::assertSame(1, $this->sealer()->seal()->sealed);
+        self::assertNotNull($this->reader()->sealOf($fresh[1]));
+        self::assertNull($this->reader()->sealOf($fresh[0]));
+        self::assertSame(['row', 'row', 'row', 'checkpoint', 'redaction', 'row'], $this->kinds());
+        $verification = $this->verifier()->verify(1);
+        self::assertTrue($verification->ok, (string) json_encode($verification->toArray()));
+    }
+
+    /** ZES-AK-L2 + M1: inactive, unsigned, production: a delete on an empty chain runs; one on a sealed chain is refused first. */
+    public function testUnsignedInactiveChainGuardsADeleteOnlyWhenTheChainHasEntries(): void
+    {
+        $this->boot(['active' => false, 'signing' => ['allow_unsigned' => false]]);
+        $ids = $this->log(2, $this->user('alice'));
+
+        /** @var ArrayObject<int, bool> $deletes */
+        $deletes = new ArrayObject();
+        $delete  = function () use ($ids, $deletes): int {
+            $deletes->append(true);
+
+            return (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[0]]);
+        };
+        self::assertNull($this->checkpoints()->checkpoint('x', null, $delete));
+        self::assertCount(1, $deletes);
+        self::assertSame(0, $this->sealCount());
+
+        self::assertSame(1, $this->dbalSealer()->seal()->sealed);
+        try {
+            $this->checkpoints()->checkpoint('x', null, $delete);
+            self::fail('SealNotReadyException expected');
+        } catch (SealNotReadyException $e) {
+            self::assertSame(SealActivation::UNSIGNED_IN_PRODUCTION, $e->getMessage());
+        }
+        self::assertCount(1, $deletes, 'The host delete never runs before the guard.');
+        self::assertSame(['row'], $this->kinds());
     }
 
     public function testEnabledFromAnEnvVarIsAContainerError(): void

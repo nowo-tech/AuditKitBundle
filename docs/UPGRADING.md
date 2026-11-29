@@ -111,7 +111,8 @@ Nothing changes while `sealing.enabled` is `false`. With sealing on:
    ```
 
    Read [SEALING.md](SEALING.md#runtime-switch) for what happens while inactive and what to run when you switch it back
-   on (seal, then `verify --from=1`, and a checkpoint without a delete for rows deleted while inactive).
+   on (seal, then `verify --from=1`). Deletes through `checkpoint()` (the purge command included) and erasure keep
+   writing their signed entries while inactive, so no acknowledging checkpoint is needed afterwards.
 3. The ports resolve to `Nowo\AuditKitBundle\Seal\SwitchableAuditChain`; inject the interfaces, not the `Dbal*`
    classes.
 

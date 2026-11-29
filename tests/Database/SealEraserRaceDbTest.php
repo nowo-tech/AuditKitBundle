@@ -8,10 +8,14 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
+use Nowo\AuditKitBundle\Seal\AuditChainAnchorInterface;
 use Nowo\AuditKitBundle\Seal\AuditChainReaderInterface;
 use Nowo\AuditKitBundle\Seal\AuditChainVerifierInterface;
+use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
 use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
 use Nowo\AuditKitBundle\Seal\AuditSealerInterface;
+use Nowo\AuditKitBundle\Seal\SealActivation;
+use Nowo\AuditKitBundle\Seal\SwitchableAuditChain;
 use Nowo\AuditKitBundle\Tests\Integration\Kernel\Entity\KernelActionLog;
 use Nowo\AuditKitBundle\Tests\Integration\Kernel\Entity\KernelUser;
 use Nowo\AuditKitBundle\Tests\Integration\Seal\SealTestKernel;
@@ -83,6 +87,55 @@ final class SealEraserRaceDbTest extends TestCase
         // Editing a sealed column on the real database is named.
         $this->other->executeStatement("UPDATE kernel_action_log SET action = 'tampered' WHERE id = ?", [$ids[1]]);
         self::assertSame(1, $this->verifier()->verify(1)->firstBroken?->chainSeq);
+    }
+
+    /**
+     * ZES-AK-L2, mixed fleet on a real database: a web worker with `sealing.active` false purges a sealed row (recorded
+     * by a checkpoint under the seal lock) while the cron with `active` true keeps sealing; the chain verifies.
+     */
+    public function testAnInactivePurgeAndAnActiveSealerShareTheChain(): void
+    {
+        $this->boot();
+        $alice = new KernelUser('alice@example.com');
+        $this->em->persist($alice);
+        $this->em->flush();
+        $ids = [];
+        for ($i = 0; $i < 4; ++$i) {
+            $row = (new KernelActionLog())->setAction('item.saved')->setActor($alice)->setIpAddress('10.0.1.' . $i)->setContext(['n' => $i]);
+            $this->em->persist($row);
+            $this->em->flush();
+            $ids[] = (int) $row->getId();
+            if ($i === 1) {
+                self::assertSame(2, $this->sealer()->seal()->sealed);
+            }
+        }
+
+        $checkpoint = $this->inactiveChain()->checkpoint('retention_purge', null, fn (): int => (int) $this->other->executeStatement('DELETE FROM kernel_action_log WHERE id IN (?, ?)', [$ids[0], $ids[2]]));
+        self::assertNotNull($checkpoint);
+        self::assertSame(1, $checkpoint->prunedCount);
+
+        self::assertSame(1, $this->sealer()->seal()->sealed);
+        $verification = $this->verifier()->verify(1);
+        self::assertTrue($verification->ok, (string) json_encode($verification->toArray()));
+        self::assertSame(4, $verification->headSeq);
+    }
+
+    /** The DBAL services behind a switch that is off, as a worker reading `sealing.active=0` would see them. */
+    private function inactiveChain(): SwitchableAuditChain
+    {
+        $container = $this->kernel->getContainer();
+        $services  = [];
+        foreach (['sealer', 'verifier', 'checkpoints', 'redactor', 'reader', 'anchor'] as $name) {
+            $services[$name] = $container->get('test.seal.dbal.' . $name);
+        }
+        self::assertInstanceOf(AuditSealerInterface::class, $services['sealer']);
+        self::assertInstanceOf(AuditChainVerifierInterface::class, $services['verifier']);
+        self::assertInstanceOf(AuditCheckpointWriterInterface::class, $services['checkpoints']);
+        self::assertInstanceOf(AuditRedactorInterface::class, $services['redactor']);
+        self::assertInstanceOf(AuditChainReaderInterface::class, $services['reader']);
+        self::assertInstanceOf(AuditChainAnchorInterface::class, $services['anchor']);
+
+        return new SwitchableAuditChain(new SealActivation(false, false, false, true), $services['sealer'], $services['verifier'], $services['checkpoints'], $services['redactor'], $services['reader'], $services['anchor']);
     }
 
     private function boot(): void

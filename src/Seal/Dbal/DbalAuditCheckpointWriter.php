@@ -11,6 +11,7 @@ use InvalidArgumentException;
 use Nowo\AuditKitBundle\Seal\AuditCheckpoint;
 use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
 use Nowo\AuditKitBundle\Seal\AuditSealKeyProviderInterface;
+use Nowo\AuditKitBundle\Seal\SealActivation;
 use Nowo\AuditKitBundle\Seal\SealAlgorithm;
 use Nowo\AuditKitBundle\Seal\SealLockedException;
 use Symfony\Component\Lock\Exception\LockConflictedException;
@@ -24,6 +25,10 @@ use function strlen;
 /**
  * Since 2.3: DBAL checkpoint writer, under the seal lock. See docs/SEALING.md, "Checkpoints and pruning".
  *
+ * Since 2.4.0 the production guard ({@see SealActivation::assertSigned()}) runs before the host delete when the chain
+ * already has entries (the delete could remove a sealed row), and before an entry is appended; a delete on an empty
+ * chain never throws.
+ *
  * @since 2.3.0
  */
 final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterInterface
@@ -34,6 +39,7 @@ final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterI
         private SealStore $store,
         private SealLock $lock,
         private ?AuditSealKeyProviderInterface $keys = null,
+        private ?SealActivation $activation = null,
     ) {
     }
 
@@ -50,8 +56,13 @@ final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterI
 
             $alreadyMissing = [];
             if ($delete !== null) {
+                $headSeq = $this->store->head($table->connection)->chainSeq;
+                if ($headSeq > 0) {
+                    // Production guard before the delete: it could remove a sealed row that must then be recorded.
+                    $this->activation?->assertSigned();
+                }
                 // Rows missing before the delete were not removed by it: they stay unexcused.
-                $alreadyMissing = $this->missingUnmarked($table, $this->store->head($table->connection)->chainSeq);
+                $alreadyMissing = $this->missingUnmarked($table, $headSeq);
                 $delete(function () use ($lock): void {
                     $this->ensureHeld($lock);
                 });
@@ -77,6 +88,7 @@ final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterI
                     return null;
                 }
 
+                $this->activation?->assertSigned();
                 // @igor-ignore - transactional() only runs the closure; appendEntry() writes to the database, SealStore holds no state.
                 $written = $this->store->appendEntry($connection, $head, SealAlgorithm::KIND_CHECKPOINT, $reason, $actorValue, $head->chainSeq, $this->keys);
 

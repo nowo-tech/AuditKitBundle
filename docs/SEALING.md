@@ -76,7 +76,8 @@ new value up when it restarts or its container is rebuilt). While `active` is fa
 | `verify()`, `verifyAnchor()`, `VerifyAuditChainMessage` | an empty successful run (`ok`, 0 rows); no event; logs the warning `audit.chain.inactive` |
 | `anchor()` | an unsigned genesis anchor, not stored, no event; logs the warning `audit.chain.inactive` |
 | `nowo:audit-kit:verify`, `verify --anchor=<file>`, `nowo:audit-kit:anchor` | print a warning ("Sealing is inactive … nothing was verified / anchored"), print no result or anchor, and **exit 3**; `--allow-inactive` keeps the warning and exits 0 (`anchor` then prints the genesis anchor) |
-| `checkpoint()` (also `nowo:audit-kit:action-log:purge`) | runs the host delete only; **no checkpoint entry**, returns `null` |
+| `checkpoint()` with a delete (also `nowo:audit-kit:action-log:purge`) | **unchanged**: under the seal lock, runs the host delete and records exactly the sealed rows it removed in a signed checkpoint entry; nothing written (`null`) when it removed no sealed row |
+| `checkpoint()` without a delete | nothing (returns `null`): an acknowledgement belongs to an active chain |
 | `redact()`, `redactInvolving()` | **unchanged**: under the seal lock, mark the sealed rows (salt dropped) and append the signed redaction entry; nothing written when no sealed row matches |
 | `AuditChainReaderInterface` | `enabled()` false; an empty chain (`head()` genesis, `unsealedCount()` 0, no seals, checkpoints or anchors) |
 
@@ -88,18 +89,23 @@ entry only when it marked at least one row. That entry is a normal, signed chain
 again verification passes for the redacted rows. The production guard applies to it as well, but only when it
 would append an entry: an erasure that marks no sealed row never throws (see [Production guard](#production-guard)).
 
-**Switching back on.** Rows written while inactive have no seal row yet; rows deleted while inactive have no
-checkpoint. Then, in this order:
+**Delete rule.** For the same reason a delete through `checkpoint()` (the purge command included) does not switch off
+either: it takes the seal lock and records exactly the sealed rows it removed, as when active, and writes nothing when
+it removed none (a chain that was never sealed costs nothing). So a web or worker fleet whose `active` differs from the
+cron's (a rolling deploy, a different env) cannot delete a sealed row behind the sealer's back. Redaction and
+deletes are therefore the calls that write to the chain while inactive.
+
+**Switching back on.** Rows written while inactive have no seal row yet. Then, in this order:
 
 1. `nowo:audit-kit:seal` (repeat until nothing is left): the rows written meanwhile are sealed in id order (they are
    all above the highest sealed id, so the look-back window does not matter). Until then a full `verify` may report
    them as `unsealed_row`.
-2. `nowo:audit-kit:verify --from=1`. Sealed rows deleted while inactive are reported as `row_missing`. Check that every
-   missing row was removed on purpose, then record them with a checkpoint **without** a delete
-   (`checkpoint('deleted_while_inactive', $actor)`), which names every sealed row missing at that moment, and verify
-   again.
-
-Keep the inactive period short: deletes while inactive are not recorded by the chain, only acknowledged afterwards.
+2. `nowo:audit-kit:verify --from=1`. Deletes and erasures made through the ports while inactive are already recorded,
+   so it passes. A `row_missing` now names a sealed row deleted **outside** the ports (by hand, by another tool, or by
+   someone with write access to the database): treat it as a break, not as a by-product of the inactive period, and
+   investigate it. Only when you know who removed each missing row and why, record them with a checkpoint without a
+   delete (see [Checkpoints and pruning](#checkpoints-and-pruning)); that checkpoint approves **every** sealed row
+   missing at that moment, so never run it as a routine step.
 
 ## Threat model
 
@@ -329,11 +335,13 @@ Since 2.4.0. With `signing.algorithm: none` (and no `signing.service`) and `kern
   `verify()`, `verifyAnchor()`, `anchor()` and `checkpoint()` (before the host delete runs);
 - `redact()` / `redactInvolving()`, active or not, **only when** the redaction would append an entry (at least one
   sealed row to mark). The check runs inside the redaction transaction, so a refused redaction rolls its marks back.
-  An erasure that marks no sealed row (an empty seal table, rows not sealed yet) never throws.
+  An erasure that marks no sealed row (an empty seal table, rows not sealed yet) never throws;
+- `checkpoint()` with a delete while inactive, **before** the delete runs, only when the chain already has entries
+  (the delete could remove a sealed row). On an empty seal table the delete runs and nothing is written.
 
 The commands, the Messenger handlers and the purge command fail with it too. The reader never throws, and an inactive
-chain's no-op calls do not either. Switching the chain off (`sealing.active: false`) is **not** a way out: erasure stays
-guarded whenever it would write a chain entry. The ways out are a key, a `signing.service`, or `sealing.signing.allow_unsigned: true`, which keeps the 2.3.0
+chain's no-op calls do not either. Switching the chain off (`sealing.active: false`) is **not** a way out: erasure and
+deletes stay guarded whenever they could write a chain entry. The ways out are a key, a `signing.service`, or `sealing.signing.allow_unsigned: true`, which keeps the 2.3.0
 behaviour (every verification run logs `audit.chain.unsigned`). With `kernel.debug` true (dev, test) nothing changes.
 
 ## Public API
@@ -359,7 +367,7 @@ Events: `AuditChainVerifiedEvent`, `AuditChainBrokenEvent`, `AuditChainAnchoredE
 
 - **One lock key** (`sealing.lock_key`, default `nowo_audit_kit.seal.<table_prefix>`) from one factory
   (`sealing.lock_factory`, default `lock.factory`) is used by `seal()`, `checkpoint()`, `redact()` and
-  `redactInvolving()`. The sealer never waits for it; the other three wait up to `lock_wait_seconds`. Use a store shared
+  `redactInvolving()`, active or not (`checkpoint()` without a delete is a no-op while inactive). The sealer never waits for it; the other three wait up to `lock_wait_seconds`. Use a store shared
   by every server (e.g. Redis) in production; flock or an in-memory store is enough for tests. Size `lock_ttl` for
   your longest delete, or call the checkpoint keep-alive.
 - `chain_seq` is the primary key and `action_log_id` is unique, so two writers that do not share a lock store cannot
