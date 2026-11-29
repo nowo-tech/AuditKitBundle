@@ -174,7 +174,10 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
     public function testUnsignedActiveChainFailsInProduction(): void
     {
         $this->boot(['signing' => ['allow_unsigned' => false]]);
-        $ids = $this->log(1, $this->user('alice'));
+        $alice = $this->user('alice');
+        $ids   = $this->log(2, $alice);
+        // One row sealed by the unguarded DBAL sealer (as a 2.3.0 chain would have it), so redaction has a row to mark.
+        self::assertSame(1, $this->dbalSealer()->seal(1)->sealed);
 
         /** @var ArrayObject<int, bool> $deletes */
         $deletes = new ArrayObject();
@@ -189,7 +192,7 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
                 return 0;
             }),
             fn (): mixed => $this->redactor()->redact($ids),
-            fn (): mixed => $this->redactor()->redactInvolving(1),
+            fn (): mixed => $this->redactor()->redactInvolving((int) $alice->id),
         ] as $call) {
             try {
                 $call();
@@ -200,22 +203,58 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         }
 
         self::assertCount(0, $deletes, 'The host delete never runs before the guard.');
-        self::assertSame(0, $this->sealCount());
+        self::assertSame(['row'], $this->kinds(), 'A refused redaction rolls its marks back.');
+        self::assertNull($this->reader()->sealOf($ids[0])?->redactedAt);
         // The read side stays usable (an integrity page must not crash).
         self::assertTrue($this->reader()->enabled());
         self::assertSame(1, $this->reader()->unsealedCount());
     }
 
-    public function testUnsignedInactiveChainOnlyGuardsRedaction(): void
+    public function testTheGuardMessageDoesNotOfferTheRuntimeSwitchAsAWayOut(): void
+    {
+        self::assertStringNotContainsString('switch the chain off at runtime', SealActivation::UNSIGNED_IN_PRODUCTION);
+        self::assertStringContainsString('does not lift this guard', SealActivation::UNSIGNED_IN_PRODUCTION);
+        self::assertStringContainsString('allow_unsigned', SealActivation::UNSIGNED_IN_PRODUCTION);
+    }
+
+    /** ZES-AK-M1: inactive, unsigned, production, empty seal table: erasure writes nothing and never throws. */
+    public function testUnsignedInactiveChainErasesWhenNothingWouldBeWritten(): void
     {
         $this->boot(['active' => false, 'signing' => ['allow_unsigned' => false]]);
-        $this->log(1, $this->user('alice'));
+        $alice = $this->user('alice');
+        $ids   = $this->log(1, $alice);
 
         self::assertSame(0, $this->sealer()->seal()->sealed);
         self::assertTrue($this->verifier()->verify()->ok);
         self::assertNull($this->checkpoints()->checkpoint('x'));
-        $this->expectException(SealNotReadyException::class);
-        $this->redactor()->redact([1]);
+        self::assertSame(0, $this->redactor()->redact($ids));
+        self::assertSame(0, $this->redactor()->redactInvolving((int) $alice->id));
+        self::assertSame(0, $this->sealCount());
+    }
+
+    /** ZES-AK-M1: inactive, unsigned, production, a sealed row to mark: the redaction entry is refused, nothing kept. */
+    public function testUnsignedInactiveChainRefusesARedactionThatWouldWriteAnEntry(): void
+    {
+        $this->boot(['active' => false, 'signing' => ['allow_unsigned' => false]]);
+        $alice = $this->user('alice');
+        $ids   = $this->log(2, $alice);
+        self::assertSame(2, $this->dbalSealer()->seal()->sealed);
+        self::assertSame(0, $this->redactor()->redact([999]), 'No sealed row matches: nothing to write, no guard.');
+
+        foreach ([
+            fn (): int => $this->redactor()->redact([$ids[0]]),
+            fn (): int => $this->redactor()->redactInvolving((int) $alice->id),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('SealNotReadyException expected');
+            } catch (SealNotReadyException $e) {
+                self::assertSame(SealActivation::UNSIGNED_IN_PRODUCTION, $e->getMessage());
+            }
+        }
+
+        self::assertSame(['row', 'row'], $this->kinds());
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM nowo_audit_seal WHERE redacted_at IS NOT NULL OR row_salt IS NULL'));
     }
 
     public function testUnsignedChainRunsInDebugAndSignedChainRunsInProduction(): void
@@ -252,6 +291,15 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         self::assertInstanceOf(AuditChainAnchorInterface::class, $anchor);
 
         return new SwitchableAuditChain(new SealActivation(false, false, false, true), $sealer, $verifier, $writer, $redactor, $reader, $anchor);
+    }
+
+    /** The DBAL sealer behind the switch (no production guard of its own). */
+    private function dbalSealer(): AuditSealerInterface
+    {
+        $sealer = $this->kernel->getContainer()->get('test.seal.dbal.sealer');
+        self::assertInstanceOf(AuditSealerInterface::class, $sealer);
+
+        return $sealer;
     }
 
     private function sealCount(): int

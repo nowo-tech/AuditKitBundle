@@ -460,7 +460,7 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
         $container->register(DbalAuditChainVerifier::class, DbalAuditChainVerifier::class)
             ->setArguments([$store, $config['verify_batch_size'], $dispatcher, $logger, $keys, $config['settle_seconds'], $config['lookback_ids'], $config['start_after_id'], $config['unsealed_grace_seconds']]);
         $container->register(DbalAuditCheckpointWriter::class, DbalAuditCheckpointWriter::class)->setArguments([$store, $lock, $keys]);
-        $container->register(DbalAuditRedactor::class, DbalAuditRedactor::class)->setArguments([$store, $lock, $keys]);
+        $container->register(DbalAuditRedactor::class, DbalAuditRedactor::class)->setArguments([$store, $lock, $keys, new Reference(SealActivation::class)]);
         $container->register(DbalAuditChainReader::class, DbalAuditChainReader::class)->setArguments([$store, $config['start_after_id']]);
         $container->register(DbalAuditChainAnchor::class, DbalAuditChainAnchor::class)
             ->setArguments([$store, $keys, $dispatcher, $logger]);

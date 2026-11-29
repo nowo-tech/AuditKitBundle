@@ -84,9 +84,10 @@ composer update nowo-tech/audit-kit-bundle
 Nothing changes while `sealing.enabled` is `false`. With sealing on:
 
 1. **Production guard.** With `sealing.signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false,
-   `seal()`, `verify()`, `verifyAnchor()`, `anchor()`, `checkpoint()` (before your delete runs), `redact()` and
-   `redactInvolving()` — and the commands, Messenger handlers and purge command that call them — now throw
-   `Nowo\AuditKitBundle\Seal\SealNotReadyException`. Configure a key (recommended):
+   `seal()`, `verify()`, `verifyAnchor()`, `anchor()`, `checkpoint()` (before your delete runs), and `redact()` /
+   `redactInvolving()` when they would write a redaction entry — and the commands, Messenger handlers and purge
+   command that call them — now throw `Nowo\AuditKitBundle\Seal\SealNotReadyException`. Switching the chain off with
+   `sealing.active: false` does not lift the guard for erasure. Configure a key (recommended):
 
    ```yaml
    nowo_audit_kit:

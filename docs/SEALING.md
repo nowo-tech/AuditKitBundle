@@ -76,7 +76,7 @@ new value up when it restarts or its container is rebuilt). While `active` is fa
 | `verify()`, `verifyAnchor()`, `nowo:audit-kit:verify`, `VerifyAuditChainMessage` | an empty successful run (`ok`, 0 rows); no event |
 | `anchor()`, `nowo:audit-kit:anchor` | an unsigned genesis anchor, not stored, no event |
 | `checkpoint()` (also `nowo:audit-kit:action-log:purge`) | runs the host delete only; **no checkpoint entry**, returns `null` |
-| `redact()`, `redactInvolving()` | **unchanged**: under the seal lock, mark the sealed rows (salt dropped) and append the signed redaction entry |
+| `redact()`, `redactInvolving()` | **unchanged**: under the seal lock, mark the sealed rows (salt dropped) and append the signed redaction entry; nothing written when no sealed row matches |
 | `AuditChainReaderInterface` | `enabled()` false; an empty chain (`head()` genesis, `unsealedCount()` 0, no seals, checkpoints or anchors) |
 
 **Redaction rule.** Erasure of personal data cannot wait for the chain to come back, and a sealed row whose personal
@@ -84,8 +84,8 @@ fields were rewritten without a redaction entry would fail verification (`pii_di
 keep the digest brute-forceable. So redaction never switches off: it only touches rows that are **already sealed**
 (rows not sealed yet need nothing, as when active: they are sealed later with their erased values) and writes its
 entry only when it marked at least one row. That entry is a normal, signed chain entry, so once the chain is active
-again verification passes for the redacted rows. Redaction is therefore the one call that writes to the chain while
-inactive; the production guard applies to it as well.
+again verification passes for the redacted rows. The production guard applies to it as well, but only when it
+would append an entry: an erasure that marks no sealed row never throws (see [Production guard](#production-guard)).
 
 **Switching back on.** Rows written while inactive have no seal row yet; rows deleted while inactive have no
 checkpoint. Then, in this order:
@@ -318,13 +318,19 @@ available to your own provider's `verify()` (match on `keyId`), or verify histor
 
 ### Production guard
 
-Since 2.4.0. With `signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false, every call that writes
-or verifies chain entries — `seal()`, `verify()`, `verifyAnchor()`, `anchor()`, `checkpoint()` (before the host delete
-runs) while the chain is active, and `redact()` / `redactInvolving()` always — throws
-`Nowo\AuditKitBundle\Seal\SealNotReadyException` (a `LogicException`; nothing written) explaining how to configure a
-key. The commands, the Messenger handlers and the purge command fail with it too. The reader never throws, and an
-inactive chain's no-op calls do not either. `sealing.signing.allow_unsigned: true` keeps the 2.3.0 behaviour (every
-verification run logs `audit.chain.unsigned`). With `kernel.debug` true (dev, test) nothing changes.
+Since 2.4.0. With `signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false, the calls below throw
+`Nowo\AuditKitBundle\Seal\SealNotReadyException` (nothing written) with an explanation of how to configure a key:
+
+- while the chain is active, every call that writes or verifies chain entries, **before** it does anything: `seal()`,
+  `verify()`, `verifyAnchor()`, `anchor()` and `checkpoint()` (before the host delete runs);
+- `redact()` / `redactInvolving()`, active or not, **only when** the redaction would append an entry (at least one
+  sealed row to mark). The check runs inside the redaction transaction, so a refused redaction rolls its marks back.
+  An erasure that marks no sealed row (an empty seal table, rows not sealed yet) never throws.
+
+The commands, the Messenger handlers and the purge command fail with it too. The reader never throws, and an inactive
+chain's no-op calls do not either. Switching the chain off (`sealing.active: false`) is **not** a way out: erasure stays
+guarded whenever it would write a chain entry. The ways out are a key, a `signing.service`, or `sealing.signing.allow_unsigned: true`, which keeps the 2.3.0
+behaviour (every verification run logs `audit.chain.unsigned`). With `kernel.debug` true (dev, test) nothing changes.
 
 ## Public API
 

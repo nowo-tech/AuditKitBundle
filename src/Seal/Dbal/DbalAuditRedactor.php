@@ -9,6 +9,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
 use Nowo\AuditKitBundle\Seal\AuditSealKeyProviderInterface;
+use Nowo\AuditKitBundle\Seal\SealActivation;
 use Nowo\AuditKitBundle\Seal\SealAlgorithm;
 
 use function array_chunk;
@@ -26,6 +27,9 @@ use function is_int;
  * Since 2.3: DBAL redactor, under the seal lock. Each call that redacts rows appends one redaction entry to the chain
  * naming them (`redacted_by`). See docs/SEALING.md, "Erasure (redaction)".
  *
+ * Since 2.4.0 the production guard ({@see SealActivation::assertSigned()}) runs only when a redaction entry would be
+ * appended: a redaction that marks no sealed row never throws, and a refused one rolls its marks back.
+ *
  * @since 2.3.0
  */
 final readonly class DbalAuditRedactor implements AuditRedactorInterface
@@ -40,6 +44,7 @@ final readonly class DbalAuditRedactor implements AuditRedactorInterface
         private SealStore $store,
         private SealLock $lock,
         private ?AuditSealKeyProviderInterface $keys = null,
+        private ?SealActivation $activation = null,
     ) {
     }
 
@@ -90,6 +95,8 @@ final readonly class DbalAuditRedactor implements AuditRedactorInterface
                 $head     = $this->store->head($connection);
                 $redacted = $mark($connection, $head->chainSeq + 1, SealStore::timestampParameter($this->store->now(), $connection->getDatabasePlatform()));
                 if ($redacted > 0) {
+                    // Production guard, only when an entry is written; throwing here rolls the marks back.
+                    $this->activation?->assertSigned();
                     // @igor-ignore - transactional() only runs the closure; appendEntry() writes to the database, SealStore holds no state.
                     $this->store->appendEntry($connection, $head, SealAlgorithm::KIND_REDACTION, $reason, null, null, $this->keys);
                 }

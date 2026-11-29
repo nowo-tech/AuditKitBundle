@@ -17,8 +17,9 @@ namespace Nowo\AuditKitBundle\Seal;
  *   chain is active again. Rows not sealed yet need nothing, as when active;
  * - the reader answers an empty chain and `enabled()` is false.
  *
- * Every call that writes or verifies chain entries first runs {@see SealActivation::assertSigned()} (the production
- * guard). No state is kept here (FrankenPHP worker mode).
+ * The production guard ({@see SealActivation::assertSigned()}) runs first on every active call that writes or verifies
+ * chain entries. Redaction is guarded by the DBAL redactor itself, active or not, and only when it would append an
+ * entry, so an erasure that writes nothing to the chain never throws. No state is kept here (FrankenPHP worker mode).
  *
  * @since 2.4.0
  */
@@ -62,15 +63,12 @@ final readonly class SwitchableAuditChain implements AuditSealerInterface, Audit
 
     public function redact(array $actionLogIds): int
     {
-        $this->activation->assertSigned();
-
+        // The DBAL redactor runs the production guard itself, only when it would append a redaction entry.
         return $this->redactor->redact($actionLogIds);
     }
 
     public function redactInvolving(int|string $userId): int
     {
-        $this->activation->assertSigned();
-
         return $this->redactor->redactInvolving($userId);
     }
 
