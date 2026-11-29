@@ -329,7 +329,9 @@ available to your own provider's `verify()` (match on `keyId`), or verify histor
 ### Production guard
 
 Since 2.4.0. With `signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false, the calls below throw
-`Nowo\AuditKitBundle\Seal\SealNotReadyException` (nothing written) with an explanation of how to configure a key:
+`Nowo\AuditKitBundle\Seal\SealNotReadyException` (a `LogicException`; with symfony/messenger installed it also
+implements Messenger's `UnrecoverableExceptionInterface`, so a failed message is not retried; nothing written) with an
+explanation of how to configure a key:
 
 - while the chain is active, every call that writes or verifies chain entries, **before** it does anything: `seal()`,
   `verify()`, `verifyAnchor()`, `anchor()` and `checkpoint()` (before the host delete runs);

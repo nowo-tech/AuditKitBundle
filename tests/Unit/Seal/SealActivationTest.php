@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Nowo\AuditKitBundle\Tests\Unit\Seal;
 
+use LogicException;
 use Nowo\AuditKitBundle\Seal\SealActivation;
 use Nowo\AuditKitBundle\Seal\SealNotReadyException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use Symfony\Component\Messenger\Exception\UnrecoverableExceptionInterface;
 
 final class SealActivationTest extends TestCase
 {
@@ -65,5 +68,14 @@ final class SealActivationTest extends TestCase
         $this->expectException(SealNotReadyException::class);
         $this->expectExceptionMessage('sealing.signing.allow_unsigned: true');
         (new SealActivation(true))->assertSigned();
+    }
+
+    /** ZES-AK-L3: a misconfiguration is not retried by Messenger. */
+    public function testNotReadyIsUnrecoverableForMessenger(): void
+    {
+        $class = new ReflectionClass(SealNotReadyException::class);
+
+        self::assertTrue($class->implementsInterface(UnrecoverableExceptionInterface::class));
+        self::assertTrue($class->isSubclassOf(LogicException::class));
     }
 }
