@@ -385,6 +385,11 @@ chain's no-op calls do not either. Switching the chain off (`sealing.active: fal
 deletes stay guarded whenever they could write a chain entry. The ways out are a key, a `signing.service`, or `sealing.signing.allow_unsigned: true`, which keeps the 2.3.0
 behaviour (every verification run logs `audit.chain.unsigned`). With `kernel.debug` true (dev, test) nothing changes.
 
+The inputs of the guard (`signing`, `allow_unsigned`, `kernel.debug`) are fixed when the container is compiled, but
+the guard only fires on first use, which may be the nightly purge or seal run. Catch it at deploy time: run
+`bin/console nowo:audit-kit:verify --limit=1` in the deploy smoke test with the production env. It fails with
+`SealNotReadyException` when the guard would refuse, and exits 3 when the chain is inactive.
+
 ## Public API
 
 | Port (service id = interface) | Use |
