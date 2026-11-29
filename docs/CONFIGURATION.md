@@ -233,7 +233,7 @@ delete), so you can inject them without nullables. No table, command or handler 
 | `sealing.signing.key` | string\|null | `null` | HMAC secret (≥ 32 bytes) or base64 Ed25519 secret key (public half must match its seed) / seed. Use a secret (`%env(...)%`). |
 | `sealing.signing.key_id` | string | `default` | Stored with each anchor. |
 | `sealing.signing.service` | service id\|null | `null` | Your `AuditSealKeyProviderInterface` (overrides algorithm / key). |
-| `sealing.signing.allow_unsigned` | bool | `false` | Since 2.4.0: with algorithm `none` (no `service`) and `kernel.debug` false, every call that writes or verifies chain entries throws `SealNotReadyException`. `true` keeps the warning-only behaviour of 2.3.0. Dev / test (`kernel.debug` true) are not affected. |
+| `sealing.signing.allow_unsigned` | bool | `false` | Since 2.4.0: with algorithm `none` (no `service`) and `kernel.debug` false, every active call that writes or verifies chain entries throws `SealNotReadyException`, and erasure and deletes do too (active or not) when they would write a chain entry. `true` keeps the warning-only behaviour of 2.3.0. Dev / test (`kernel.debug` true) are not affected. |
 
 Messenger (`SealAuditChainMessage`, `VerifyAuditChainMessage`): handled synchronously unless you route them; transient failures follow the transport's retry strategy, `SealNotReadyException` is not retried, failed messages go to the failure transport. See [SEALING.md](SEALING.md#messenger).
 
