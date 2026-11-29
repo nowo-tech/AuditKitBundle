@@ -83,4 +83,14 @@ final class CanonicalFormTest extends TestCase
             CanonicalForm::tagNumbers('{"a":12345678901234567890,"b":1.5,"c":"x 1.50\\" 9","d":0.10000000000000001,"e":-3,"f":1.50,"g":1e2,"h":[1.0],"i":-0}'),
         );
     }
+
+    public function testKeysThatLookLikeTheNumberTagAreEscaped(): void
+    {
+        self::assertSame('{"$$n":"12345678901234567890","$$$n":1,"x":"$n"}', CanonicalForm::tagNumbers('{"$n":"12345678901234567890","$$n":1,"x":"$n"}'));
+        self::assertSame('{"$$n" : 1}', CanonicalForm::tagNumbers('{"\\u0024n" : 1}'));
+        self::assertNotSame(
+            CanonicalForm::json(json_decode(CanonicalForm::tagNumbers('{"a":{"$n":"12345678901234567890"}}'), true)),
+            CanonicalForm::json(json_decode(CanonicalForm::tagNumbers('{"a":12345678901234567890}'), true)),
+        );
+    }
 }

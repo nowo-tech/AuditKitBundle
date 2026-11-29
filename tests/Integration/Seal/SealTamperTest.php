@@ -11,12 +11,18 @@ use Nowo\AuditKitBundle\Seal\CanonicalForm;
 use Nowo\AuditKitBundle\Seal\ChainAnchor;
 use Nowo\AuditKitBundle\Seal\Command\VerifyAuditChainCommand;
 use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditCheckpointWriter;
+use Nowo\AuditKitBundle\Seal\Dbal\SealedField;
+use Nowo\AuditKitBundle\Seal\Dbal\SealStore;
 use Nowo\AuditKitBundle\Seal\SealAlgorithm;
 use Nowo\AuditKitBundle\Seal\SealLockedException;
 use Nowo\AuditKitBundle\Tests\Integration\Kernel\Entity\KernelActionLog;
+use ReflectionClass;
+use ReflectionMethod;
 use ReflectionProperty;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\Lock\Exception\LockConflictedException;
 use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\LockInterface;
 use Symfony\Component\Lock\Store\InMemoryStore;
 
 use function base64_encode;
@@ -147,15 +153,7 @@ final class SealTamperTest extends SealKernelTestCase
         try {
             $this->checkpoints()->checkpoint('retention_purge', null, function () use ($ids, &$held): int {
                 // The TTL lapses and another process takes the lock.
-                $store = $this->kernel->getContainer()->get('test.seal_lock_factory');
-                self::assertInstanceOf(LockFactory::class, $store);
-                $inMemory = (new ReflectionProperty(LockFactory::class, 'store'))->getValue($store);
-                self::assertInstanceOf(InMemoryStore::class, $inMemory);
-                foreach (['locks', 'readLocks'] as $property) {
-                    (new ReflectionProperty(InMemoryStore::class, $property))->setValue($inMemory, []);
-                }
-                $held[] = $other = $store->createLock('nowo_audit_kit.seal.nowo_audit_');
-                self::assertTrue($other->acquire());
+                $held[] = $this->stealSealLock();
 
                 return (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[0]]);
             });
@@ -215,6 +213,103 @@ final class SealTamperTest extends SealKernelTestCase
 
         $this->connection->executeStatement("UPDATE nowo_audit_seal SET kind = 'row', action_log_id = NULL WHERE chain_seq = 2");
         self::assertEquals(new BrokenLink(2, null, BreakReason::RowHashMismatch), $this->verifier()->verify(1)->firstBroken);
+    }
+
+    public function testAPruneMarkPointingAtARowEntryIsNotAnExcuse(): void
+    {
+        $this->boot(['signing' => ['algorithm' => 'hmac-sha256', 'key' => self::KEY]]);
+        $ids = $this->log(3, $this->user('alice'));
+        $this->sealer()->seal();
+
+        $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[0]]);
+        $this->connection->executeStatement('UPDATE nowo_audit_seal SET pruned_by = 3 WHERE chain_seq = 1');
+
+        self::assertEquals(new BrokenLink(1, $ids[0], BreakReason::RowMissing), $this->verifier()->verify(1)->firstBroken);
+    }
+
+    public function testARedactionMarkPointingAtARowEntryIsNotAnExcuse(): void
+    {
+        $this->boot(['signing' => ['algorithm' => 'hmac-sha256', 'key' => self::KEY]]);
+        $ids = $this->log(3, $this->user('alice'));
+        $this->sealer()->seal();
+        $anchor = $this->anchor()->anchor();
+
+        $this->connection->executeStatement("UPDATE kernel_action_log SET ip_address = '6.6.6.6' WHERE id = ?", [$ids[0]]);
+        $this->connection->executeStatement("UPDATE nowo_audit_seal SET redacted_at = '2026-01-01 00:00:00', row_salt = NULL, redacted_by = 3 WHERE chain_seq = 1");
+
+        self::assertEquals(new BrokenLink(1, $ids[0], BreakReason::RedactionUnrecorded), $this->verifier()->verify(1)->firstBroken);
+        self::assertTrue($this->verifier()->verifyAnchor($anchor)->ok, 'The anchor alone cannot see it: verify must.');
+    }
+
+    public function testMarksPointingAtAnEntryOfTheWrongKindAreNotExcuses(): void
+    {
+        $this->boot(['signing' => ['algorithm' => 'hmac-sha256', 'key' => self::KEY]]);
+        $ids = $this->log(4, $this->user('alice'));
+        $this->sealer()->seal();
+        $this->checkpoints()->checkpoint('retention_purge', null, fn (): int => (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[3]]));
+        $this->connection->executeStatement('UPDATE kernel_action_log SET ip_address = NULL WHERE id = ?', [$ids[2]]);
+        $this->redactor()->redact([$ids[2]]);
+        self::assertTrue($this->verifier()->verify(1)->ok);
+
+        // redacted_by at the checkpoint entry (5)
+        $this->connection->executeStatement("UPDATE kernel_action_log SET ip_address = '6.6.6.6' WHERE id = ?", [$ids[0]]);
+        $this->connection->executeStatement("UPDATE nowo_audit_seal SET redacted_at = '2026-01-01 00:00:00', row_salt = NULL, redacted_by = 5 WHERE chain_seq = 1");
+        self::assertEquals(new BrokenLink(1, $ids[0], BreakReason::RedactionUnrecorded), $this->verifier()->verify(1)->firstBroken);
+
+        // pruned_by at the redaction entry (6)
+        $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[1]]);
+        $this->connection->executeStatement('UPDATE nowo_audit_seal SET pruned_by = 6 WHERE chain_seq = 2');
+        self::assertEquals(new BrokenLink(2, $ids[1], BreakReason::RowMissing), $this->verifier()->verify(2)->firstBroken);
+    }
+
+    public function testALimitedRunNeverTrustsAnEntryItDidNotCheck(): void
+    {
+        $this->boot();
+        $ids = $this->log(3, $this->user('alice'));
+        $this->sealer()->seal();
+        $this->checkpoints()->checkpoint('retention_purge', null, fn (): int => (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[0]]));
+
+        self::assertEquals(new BrokenLink(1, $ids[0], BreakReason::RowMissing), $this->verifier()->verify(1, 2)->firstBroken);
+        self::assertTrue($this->verifier()->verify(1, 4)->ok);
+    }
+
+    public function testAKeepAliveAfterTheLockWasLostFailsWithConflict(): void
+    {
+        $this->boot();
+        $ids  = $this->log(1, $this->user('alice'));
+        $held = [];
+        $this->sealer()->seal();
+
+        try {
+            $this->checkpoints()->checkpoint('retention_purge', null, function (callable $keepAlive) use ($ids, &$held): int {
+                $held[] = $this->stealSealLock();
+                $keepAlive();
+
+                return (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$ids[0]]);
+            });
+            self::fail('A keep-alive on a lost lock must fail.');
+        } catch (SealLockedException $lost) {
+            self::assertSame('CONFLICT_002', $lost->conflictCode());
+        }
+
+        self::assertSame(1, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM kernel_action_log'));
+    }
+
+    public function testAKeepAliveRefreshConflictIsALockConflict(): void
+    {
+        $lock = $this->createMock(LockInterface::class);
+        $lock->method('isAcquired')->willReturn(true);
+        $lock->method('isExpired')->willReturn(false);
+        $lock->method('refresh')->willThrowException(new LockConflictedException());
+        $writer = (new ReflectionClass(DbalAuditCheckpointWriter::class))->newInstanceWithoutConstructor();
+
+        try {
+            (new ReflectionMethod(DbalAuditCheckpointWriter::class, 'ensureHeld'))->invoke($writer, $lock);
+            self::fail('A refresh conflict must become a seal conflict.');
+        } catch (SealLockedException $lost) {
+            self::assertSame('CONFLICT_002', $lost->conflictCode());
+            self::assertInstanceOf(LockConflictedException::class, $lost->getPrevious());
+        }
     }
 
     public function testAFutureDatedAnchorRowIsIgnored(): void
@@ -383,6 +478,28 @@ final class SealTamperTest extends SealKernelTestCase
         self::assertTrue($this->verifier()->verify()->ok);
     }
 
+    public function testShippedDefaultsTheEntityDoesNotMapAreSkipped(): void
+    {
+        // The kernel log extends AbstractActionLog: it maps actor / subject, not actorId / subjectId.
+        $this->boot();
+        $this->log(2, $this->user('alice'));
+        self::assertSame(2, $this->sealer()->seal()->sealed);
+
+        $store = $this->kernel->getContainer()->get('test.seal_store');
+        self::assertInstanceOf(SealStore::class, $store);
+        $names = array_map(static fn (SealedField $field): string => $field->name, $store->table()->fields);
+        self::assertContains('actor', $names);
+        self::assertNotContains('actorId', $names);
+        self::assertNotContains('subjectId', $names);
+        self::assertTrue($this->verifier()->verify(1)->ok);
+
+        // A shipped default listed explicitly is skipped too; only other names fail.
+        $this->kernel->shutdown();
+        $this->boot(['fields' => ['personal' => ['actor', 'actorId', 'ipAddress']]]);
+        $this->log(1, $this->user('bob'));
+        self::assertSame(1, $this->sealer()->seal()->sealed);
+    }
+
     public function testAMisspeltFieldNameFailsAtFirstUse(): void
     {
         $this->boot(['fields' => ['plain' => ['action', 'ip_address']]]);
@@ -419,5 +536,21 @@ final class SealTamperTest extends SealKernelTestCase
         }
 
         return $counts;
+    }
+
+    /** The seal lock's TTL lapses and another process takes it (the returned lock must be kept referenced). */
+    private function stealSealLock(): LockInterface
+    {
+        $factory = $this->kernel->getContainer()->get('test.seal_lock_factory');
+        self::assertInstanceOf(LockFactory::class, $factory);
+        $inMemory = (new ReflectionProperty(LockFactory::class, 'store'))->getValue($factory);
+        self::assertInstanceOf(InMemoryStore::class, $inMemory);
+        foreach (['locks', 'readLocks'] as $property) {
+            (new ReflectionProperty(InMemoryStore::class, $property))->setValue($inMemory, []);
+        }
+        $other = $factory->createLock('nowo_audit_kit.seal.nowo_audit_');
+        self::assertTrue($other->acquire());
+
+        return $other;
     }
 }

@@ -48,9 +48,12 @@ hash. Anyone can recompute SHA-256, so two things close the remaining gaps:
 
 - **Head anchors** stored outside the database (e.g. next to the backups) and checked with `verifyAnchor()`: a
   rewritten, truncated or re-sealed history no longer matches the anchor's head hash and entry counts.
-- **A signing key** (`sealing.signing`): checkpoint and redaction entries, and anchors, carry a signature that a
-  database writer cannot produce. Without a key an attacker who recomputes hashes can append a forged checkpoint after
-  the latest anchor; with a key verification rejects it (`entry_signature`). Use a key in production.
+- **A signing key** (`sealing.signing`) — **required in production**: checkpoint and redaction entries, and anchors,
+  carry a signature that a database writer cannot produce, and verification rejects an entry without a valid one
+  (`entry_signature`). Without a key, a database writer who recomputes hashes can append a forged checkpoint or
+  redaction entry that hides the deletion or redaction of **any earlier row**, and anchors do not notice (the rows
+  before the anchor keep their hashes; only marks change). Every verification run without a key logs the warning
+  `audit.chain.unsigned`.
 
 ## Tables
 
@@ -86,9 +89,9 @@ a delete invisible. Seal rows hold no personal data except the digest, and redac
 `PHP_INT_MAX`, floats with more digits than a double keeps, `1.50`, `1e2`, `-0`) is first replaced by `{"$n":"<text>"}`,
 so two different numbers never collide; then the value is decoded and re-encoded with object keys sorted (byte order)
 at every level, lists in order, `JSON_UNESCAPED_SLASHES`, `JSON_UNESCAPED_UNICODE`, `JSON_PRESERVE_ZERO_FRACTION`. Edges:
-`{}` and `[]` both give `[]`; duplicate object keys in a text-stored JSON keep the last value; an object whose only key
-is `$n` with such a number text as value is indistinguishable from the tagged number. Invalid JSON is hashed as its raw
-text.
+`{}` and `[]` both give `[]`; duplicate object keys in a text-stored JSON keep the last value; object
+keys `$n`, `$$n`, … of the data get one more `$`, so data never looks like a tagged number. Invalid JSON is hashed as
+its raw text.
 
 **2. Encode a map** of `name => value`: sort by name in byte order, drop null values, and concatenate
 `<bytes of name>:<name><bytes of value>:<value>` for each entry. Example: `{"action": "login", "scope": null}` →
@@ -151,7 +154,8 @@ Actor and subject are personal because their columns are `ON DELETE SET NULL`: d
 `VerifyAuditChainMessage`). Exit code 1 and the first broken `chain_seq` on a break, 0 otherwise.
 
 By default it starts at the latest checkpoint entry (FR-033); `--from=1` (`verify(fromSeq: 1)`) walks the whole chain
-from genesis — run that nightly. Keyset batches of `verify_batch_size` entries joined to their log rows keep memory
+from genesis. **The nightly run must use `--from=1` / `verify(fromSeq: 1)`**: a default run does not look at rows
+before the latest checkpoint. Keyset batches of `verify_batch_size` entries joined to their log rows keep memory
 constant whatever the length; about 1 000 000 rows take a few minutes (10 000 rows verify in well under a second in the
 test suite). The upper bound is the head when the run starts. For each entry, in this order:
 
@@ -159,19 +163,23 @@ test suite). The upper bound is the head when the run starts. For each entry, in
 |-------|--------|
 | `chain_seq` = previous + 1 | `seq_gap` |
 | `prev_hash` = previous `row_hash` | `prev_hash_mismatch` |
-| row: log row exists, or a **later** checkpoint entry (up to the head) names it as pruned | `row_missing` |
-| row: `redacted_at` set only with a later redaction entry naming it and no salt left | `redaction_unrecorded` |
+| row: log row exists, or `pruned_by` points to a **checkpoint** entry after the row, written on a head that included it, and inside this run's range | `row_missing` |
+| row: `redacted_at` set only when `redacted_by` points to a **redaction** entry after the row and inside this run's range, and no salt is left | `redaction_unrecorded` |
 | row, not redacted: HMAC of the personal fields with `row_salt` = `pii_digest` | `pii_digest_mismatch` |
 | recomputed hash = stored (for checkpoint / redaction entries: from their fields and the digests of the rows they name) | `row_hash_mismatch` |
 | checkpoint / redaction entry, with a key configured: valid signature | `entry_signature` |
 
 A full run (no `--limit`) then looks for log rows that should have been sealed by now and have none: an id above
 `start_after_id` and either at or below *highest sealed id − `lookback_ids`*, or `created_at` older than
-`settle_seconds + unsealed_grace_seconds`, or dated further in the future than `unsealed_grace_seconds`. The lowest such
+`settle_seconds + unsealed_grace_seconds`, or dated further in the future than `unsealed_grace_seconds`, or with no
+`created_at` at all (the sealer seals such rows at once). The lowest such
 id is reported as `unsealed_row` (`chainSeq` 0, `actionLogId` the row).
 
-A mark (`pruned_by` / `redacted_by`) moved to another row changes the digest of the entry it points to, so that entry
-fails `row_hash_mismatch`; a mark pointing beyond the head or before the row is ignored.
+A mark (`pruned_by` / `redacted_by`) excuses a row only through the signed entry it points to: that entry must have the
+right kind, and its digest of all the marks pointing to it is recomputed when the run reaches it, so a mark added to or
+moved onto another row fails that entry with `row_hash_mismatch`. A mark pointing to a row entry, to an entry of the
+other kind, before the row, or beyond the run's upper bound (`--limit`) excuses nothing: a limited run reports a pruned
+row whose checkpoint lies outside its range as `row_missing`.
 
 The result is a `VerificationResult` (`ok`, `checkedFrom`, `checkedTo`, `rowsChecked`, `headSeq`, `headHash`,
 `firstBroken {chainSeq, actionLogId, reason}`, `startedAt`, `finishedAt`, `toArray()`). Every run dispatches
@@ -185,13 +193,16 @@ takes the seal lock (waiting up to `lock_wait_seconds`, then `SealLockedExceptio
 1. notes the sealed rows whose log row is already missing (they were **not** removed by this delete);
 2. runs `$delete($keepAlive)` while holding the lock — call `$keepAlive()` between batches of a long delete, it
    refreshes the lock (`lock_ttl`);
-3. checks the lock is still held (otherwise `SealLockedException` `CONFLICT_002`: the rows are deleted but not
-   recorded; run a checkpoint without a delete to record them);
+3. checks the lock is still held — also on every `$keepAlive()` call — otherwise `SealLockedException` `CONFLICT_002`
+   (the purge command exits 75): the rows may be deleted but are not recorded. Run `nowo:audit-kit:verify --from=1`
+   **first** and check that the only missing rows are the ones this delete removed, then record them with a checkpoint
+   without a delete (it approves every row missing at that moment);
 4. in one transaction, marks exactly the sealed rows the delete removed (`pruned_by` = the new entry) and appends the
    checkpoint entry (signed), or writes nothing when no sealed row was removed (returns `null`).
 
 Without `$delete` the checkpoint names **every** sealed row whose log row is missing now: an explicit acknowledgement,
-recorded with its actor and reason (e.g. after an operator removed rows by hand). The returned `AuditCheckpoint` has
+recorded with its actor and reason (e.g. after an operator removed rows by hand). Run `verify --from=1` before it and
+make sure every missing row it would approve was removed on purpose. The returned `AuditCheckpoint` has
 `chainSeq`, `upToSeq` (the head it was written on), `headHash`, `prunedCount`, `reason`, `actor`, `createdAt`.
 
 `nowo:audit-kit:action-log:purge` does this itself (reason `retention_purge`, keep-alive between its batches). Every

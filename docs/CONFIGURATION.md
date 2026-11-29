@@ -224,7 +224,7 @@ delete), so you can inject them without nullables. No table, command or handler 
 | `sealing.lock_key` | string\|null | `null` | Key of the **one** lock used by `seal()`, `checkpoint()`, `redact()` and `redactInvolving()` (`null`: `nowo_audit_kit.seal.<table_prefix>`). |
 | `sealing.lock_ttl` | int | `300` | Lock TTL in seconds, refreshed after each batch. |
 | `sealing.lock_wait_seconds` | int | `30` | How long `checkpoint()`, `redact()` and `redactInvolving()` wait for the lock before `SealLockedException` (`CONFLICT_001`). The sealer never waits. |
-| `sealing.fields.*` | — | — | A name the entity does not map fails at first use, unless it is a shipped default. |
+| `sealing.fields.*` | — | — | Shipped default names the entity does not map (e.g. `actorId` / `subjectId` on an `AbstractActionLog` subclass, `actor` / `subject` on an `AbstractIdActionLog` one, the traceability fields on a log without them) are skipped, also when listed explicitly. Any other name the entity does not map fails at first use. |
 | `sealing.fields.plain` | list | `[action, scope, correlationId, causedBy, createdAt]` | Properties hashed as they are. |
 | `sealing.fields.keys` | list | `[changes]` | JSON properties whose top-level keys are hashed as plain values. |
 | `sealing.fields.personal` | list | `[actor, actorId, subject, subjectId, ipAddress, context, changes]` | Properties hashed only through `pii_digest`. |

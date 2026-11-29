@@ -13,6 +13,7 @@ use Nowo\AuditKitBundle\Seal\AuditChainVerifierInterface;
 use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
 use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
 use Nowo\AuditKitBundle\Seal\AuditSealerInterface;
+use Nowo\AuditKitBundle\Seal\Dbal\SealStore;
 use Nowo\AuditKitBundle\Seal\Event\AuditChainAnchoredEvent;
 use Nowo\AuditKitBundle\Seal\Event\AuditChainBrokenEvent;
 use Nowo\AuditKitBundle\Seal\Event\AuditChainVerifiedEvent;
@@ -138,6 +139,9 @@ final class SealTestKernel extends Kernel
             $container->setAlias('test.seal.' . $name, $port)->setPublic(true);
         }
         $container->setAlias('test.seal.bus', 'seal.bus')->setPublic(true);
+        if ($this->withActionLog && ($this->sealing['enabled'] ?? true) === true) {
+            $container->setAlias('test.seal_store', SealStore::class)->setPublic(true);
+        }
 
         $container->register('clock', NativeClock::class);
         $container->setAlias(ClockInterface::class, 'clock');

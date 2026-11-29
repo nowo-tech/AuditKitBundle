@@ -13,6 +13,7 @@ use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
 use Nowo\AuditKitBundle\Seal\AuditSealKeyProviderInterface;
 use Nowo\AuditKitBundle\Seal\SealAlgorithm;
 use Nowo\AuditKitBundle\Seal\SealLockedException;
+use Symfony\Component\Lock\Exception\LockConflictedException;
 use Symfony\Component\Lock\LockInterface;
 
 use function array_map;
@@ -27,7 +28,7 @@ use function strlen;
  */
 final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterInterface
 {
-    public const LOCK_LOST = 'The seal lock expired while the rows were deleted: they are deleted but not recorded yet. Run a checkpoint without a delete to record them.';
+    public const LOCK_LOST = 'The seal lock expired while the rows were deleted: they may be deleted but are not recorded. Run "nowo:audit-kit:verify --from=1" first and check that the only missing rows are the ones this delete removed, then record them with a checkpoint without a delete (it approves every row missing at that moment).';
 
     public function __construct(
         private SealStore $store,
@@ -51,8 +52,8 @@ final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterI
             if ($delete !== null) {
                 // Rows missing before the delete were not removed by it: they stay unexcused.
                 $alreadyMissing = $this->missingUnmarked($table, $this->store->head($table->connection)->chainSeq);
-                $delete(static function () use ($lock): void {
-                    $lock->refresh();
+                $delete(function () use ($lock): void {
+                    $this->ensureHeld($lock);
                 });
                 $this->ensureHeld($lock);
             }
@@ -114,6 +115,10 @@ final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterI
             throw new SealLockedException(5, self::LOCK_LOST, true);
         }
 
-        $lock->refresh();
+        try {
+            $lock->refresh();
+        } catch (LockConflictedException $lost) {
+            throw new SealLockedException(5, self::LOCK_LOST, true, $lost);
+        }
     }
 }

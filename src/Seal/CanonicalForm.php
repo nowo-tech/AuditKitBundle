@@ -16,11 +16,14 @@ use function hex2bin;
 use function is_array;
 use function is_float;
 use function is_int;
+use function is_string;
 use function json_decode;
 use function json_encode;
 use function ksort;
+use function preg_match;
 use function preg_replace_callback;
 use function strlen;
+use function substr;
 
 use const JSON_BIGINT_AS_STRING;
 use const JSON_PRESERVE_ZERO_FRACTION;
@@ -51,8 +54,11 @@ final class CanonicalForm
     /** Key of the object that stands for a JSON number whose text does not survive a PHP round trip. */
     public const NUMBER_TAG = '$n';
 
-    /** A JSON string token or a JSON number token. */
-    private const JSON_TOKEN = '/"(?:[^"\\\\]|\\\\.)*"|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?/';
+    /** A JSON string token (group 1 set when it is an object key) or a JSON number token. */
+    private const JSON_TOKEN = '/"(?:[^"\\\\]|\\\\.)*"(\\s*:)?|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?/';
+
+    /** Object keys that could be confused with the number tag (`$n`, `$$n`, …): one more `$` is prepended. */
+    private const TAG_LIKE_KEY = '/\\A\\$+n\\z/';
 
     /**
      * @param array<string, string|null> $fields
@@ -120,14 +126,23 @@ final class CanonicalForm
     /**
      * Rewrites every JSON number whose text does not survive a PHP decode / encode round trip (integers beyond
      * PHP_INT_MAX, floats with more digits than a double keeps, `1.50`, `1e2`, …) as `{"$n":"<text>"}`, so no two
-     * different numbers canonicalise to the same value. Strings are left alone.
+     * different numbers canonicalise to the same value. Object keys `$n`, `$$n`, … get one more `$`, so data can never
+     * look like a tagged number. Other strings are left alone.
      */
     public static function tagNumbers(string $json): string
     {
         return (string) preg_replace_callback(self::JSON_TOKEN, static function (array $match): string {
             $token = $match[0];
             if ($token[0] === '"') {
-                return $token;
+                if (!isset($match[1])) {
+                    return $token;
+                }
+
+                $key = json_decode(substr($token, 0, -strlen($match[1])));
+
+                return is_string($key) && preg_match(self::TAG_LIKE_KEY, $key) === 1
+                    ? json_encode('$' . $key, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . $match[1]
+                    : $token;
             }
 
             $value = json_decode($token, false, 1, JSON_BIGINT_AS_STRING);

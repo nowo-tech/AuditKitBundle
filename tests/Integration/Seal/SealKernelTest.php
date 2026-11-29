@@ -265,9 +265,10 @@ final class SealKernelTest extends SealKernelTestCase
         self::assertSame(7, $full->rowsChecked);
         self::assertSame([[7, 7]], $progress);
 
-        // From the middle: the previous row's hash is read from the seal table.
-        self::assertTrue($this->verifier()->verify(3, 2)->ok);
-        self::assertSame(4, $this->verifier()->verify(3, 2)->checkedTo);
+        // From the middle: the previous row's hash is read from the seal table; the range must reach the checkpoint.
+        self::assertTrue($this->verifier()->verify(3, 4)->ok);
+        self::assertSame(6, $this->verifier()->verify(3, 4)->checkedTo);
+        self::assertSame(BreakReason::RowMissing, $this->verifier()->verify(3, 2)->firstBroken?->reason);
 
         $latest = $this->reader()->latestCheckpoint();
         self::assertNotNull($latest);

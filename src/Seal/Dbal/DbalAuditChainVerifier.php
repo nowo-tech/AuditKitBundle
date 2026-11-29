@@ -40,6 +40,9 @@ final readonly class DbalAuditChainVerifier implements AuditChainVerifierInterfa
     /** Default extra time after `settle_seconds` before an unsealed row counts as a break. */
     public const DEFAULT_UNSEALED_GRACE = 3600;
 
+    /** Logged by every verification run without a signing key. */
+    public const UNSIGNED_WARNING = 'audit.chain.unsigned: sealing.signing.algorithm is "none"; a database writer can forge a checkpoint or redaction entry that hides the deletion or redaction of any earlier row, and anchors do not notice. Configure a signing key.';
+
     public function __construct(
         private SealStore $store,
         private int $batchSize = 1000,
@@ -55,7 +58,11 @@ final readonly class DbalAuditChainVerifier implements AuditChainVerifierInterfa
 
     public function verify(?int $fromSeq = null, ?int $limit = null, ?callable $progress = null): VerificationResult
     {
-        $startedAt  = $this->store->now();
+        $startedAt = $this->store->now();
+        if (!$this->keys instanceof AuditSealKeyProviderInterface) {
+            $this->logger?->warning(self::UNSIGNED_WARNING);
+        }
+
         $table      = $this->store->table();
         $connection = $table->connection;
         $head       = $this->store->head($connection);
@@ -67,8 +74,11 @@ final readonly class DbalAuditChainVerifier implements AuditChainVerifierInterfa
 
         $sql = $table->platform->modifyLimitQuery(
             'SELECT s.chain_seq, s.kind, s.action_log_id, s.prev_hash, s.row_hash, s.row_salt, s.pii_digest, s.redacted_at, s.redacted_by, s.pruned_by,'
-            . ' s.sealed_at, s.entry_reason, s.entry_actor, s.entry_up_to, s.signature, ' . $table->selectList()
+            . ' s.sealed_at, s.entry_reason, s.entry_actor, s.entry_up_to, s.signature, p.kind AS pruned_kind, p.entry_up_to AS pruned_up_to,'
+            . ' r.kind AS redacted_kind, ' . $table->selectList()
             . ' FROM ' . $this->store->schema()->sealTable() . ' s LEFT JOIN ' . $table->table . ' l ON l.' . $table->idColumn . ' = s.action_log_id'
+            . ' LEFT JOIN ' . $this->store->schema()->sealTable() . ' p ON p.chain_seq = s.pruned_by'
+            . ' LEFT JOIN ' . $this->store->schema()->sealTable() . ' r ON r.chain_seq = s.redacted_by'
             . ' WHERE s.chain_seq >= ? AND s.chain_seq <= ? ORDER BY s.chain_seq ASC',
             $this->batchSize,
         );
@@ -86,7 +96,7 @@ final readonly class DbalAuditChainVerifier implements AuditChainVerifierInterfa
             }
 
             foreach ($rows as $row) {
-                $broken = $this->check($table, $row, $nextSeq, $expected, $head->chainSeq);
+                $broken = $this->check($table, $row, $nextSeq, $expected, $last);
                 if ($broken instanceof BrokenLink) {
                     break;
                 }
@@ -173,7 +183,7 @@ final readonly class DbalAuditChainVerifier implements AuditChainVerifierInterfa
     /**
      * @param array<string, mixed> $row
      */
-    private function check(ActionLogTable $table, array $row, int $expectedSeq, string $expectedPrev, int $headSeq): ?BrokenLink
+    private function check(ActionLogTable $table, array $row, int $expectedSeq, string $expectedPrev, int $lastSeq): ?BrokenLink
     {
         $seq   = (int) $row['chain_seq'];
         $logId = $row['action_log_id'] === null ? null : (int) $row['action_log_id'];
@@ -195,14 +205,18 @@ final readonly class DbalAuditChainVerifier implements AuditChainVerifierInterfa
         }
 
         if ($row[ActionLogTable::ID_ALIAS] === null) {
-            // Only a later checkpoint entry may excuse a missing row; that entry's digest covers the mark.
-            return $this->namedLater($row['pruned_by'], $seq, $headSeq) ? null : new BrokenLink($seq, $logId, BreakReason::RowMissing);
+            // Only a later checkpoint entry checked by this run, written on a head that included the row, may excuse a
+            // missing row; that entry's signed digest covers every mark pointing to it.
+            $excused = $this->markedBy($row['pruned_by'], $row['pruned_kind'], SealAlgorithm::KIND_CHECKPOINT, $seq, $lastSeq)
+                && $row['pruned_up_to'] !== null && $seq <= (int) $row['pruned_up_to'];
+
+            return $excused ? null : new BrokenLink($seq, $logId, BreakReason::RowMissing);
         }
 
         [$plain, $personal] = $table->maps($row);
         $digest             = $row['pii_digest'] === null ? null : (string) $row['pii_digest'];
         if ($row['redacted_at'] !== null) {
-            if (!$this->namedLater($row['redacted_by'], $seq, $headSeq) || $row['row_salt'] !== null) {
+            if (!$this->markedBy($row['redacted_by'], $row['redacted_kind'], SealAlgorithm::KIND_REDACTION, $seq, $lastSeq) || $row['row_salt'] !== null) {
                 return new BrokenLink($seq, $logId, BreakReason::RedactionUnrecorded);
             }
         } elseif ($digest !== null || $row['row_salt'] !== null) {
@@ -251,10 +265,13 @@ final readonly class DbalAuditChainVerifier implements AuditChainVerifierInterfa
         return null;
     }
 
-    /** A mark (`pruned_by` / `redacted_by`) pointing at an entry after the row and not beyond the head. */
-    private function namedLater(mixed $mark, int $seq, int $headSeq): bool
+    /**
+     * A mark (`pruned_by` / `redacted_by`) pointing at an entry of the expected kind after the row and within the
+     * range this run checks (so the entry's digest of its marks is verified too).
+     */
+    private function markedBy(mixed $mark, mixed $targetKind, string $kind, int $seq, int $lastSeq): bool
     {
-        return $mark !== null && (int) $mark > $seq && (int) $mark <= $headSeq;
+        return $mark !== null && $targetKind === $kind && (int) $mark > $seq && (int) $mark <= $lastSeq;
     }
 
     /** The lowest log row that should have a seal row by now and has none. */
@@ -276,6 +293,7 @@ final readonly class DbalAuditChainVerifier implements AuditChainVerifierInterfa
             $params[] = $now->modify('-' . ($this->settleSeconds + $this->unsealedGraceSeconds) . ' seconds')->format($format);
             $late[]   = 'l.' . $table->createdAtColumn . ' > ?';
             $params[] = $now->modify('+' . $this->unsealedGraceSeconds . ' seconds')->format($format);
+            $late[]   = 'l.' . $table->createdAtColumn . ' IS NULL';
         }
 
         if ($late === []) {

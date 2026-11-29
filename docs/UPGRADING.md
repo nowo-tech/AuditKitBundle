@@ -80,8 +80,9 @@ Additive: nothing changes until you opt in. To seal the action log (see [SEALING
    store shared by all servers when more than one host runs the sealer).
 2. Review `sealing.fields`: list your own extra columns in `plain` or `personal`; anything that erasure or an
    `ON DELETE SET NULL` rewrites must not be `plain`.
-3. Configure a signing key (`sealing.signing`, HMAC or Ed25519, from a secret): checkpoint / redaction entries and
-   anchors are then signed and verification requires it.
+3. Configure a signing key (`sealing.signing`, HMAC or Ed25519, from a secret) — required in production: checkpoint /
+   redaction entries and anchors are then signed and verification requires it. Without one, verification logs
+   `audit.chain.unsigned`.
 4. Generate and run a migration (`doctrine:migrations:diff`): it adds `nowo_audit_seal` and `nowo_audit_anchor` (prefix
    configurable).
 5. Schedule `nowo:audit-kit:seal` every minute, `nowo:audit-kit:verify --from=1` nightly and `nowo:audit-kit:anchor`

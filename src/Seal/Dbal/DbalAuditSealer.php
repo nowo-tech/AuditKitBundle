@@ -134,7 +134,7 @@ final readonly class DbalAuditSealer implements AuditSealerInterface
             // dated further in the future than the grace period are sealed at once instead of waiting forever.
             $now      = $this->store->clockNow();
             $format   = $platform->getDateTimeFormatString();
-            $where[]  = '(l.' . $table->createdAtColumn . ' <= ? OR l.' . $table->createdAtColumn . ' > ?)';
+            $where[]  = '(l.' . $table->createdAtColumn . ' <= ? OR l.' . $table->createdAtColumn . ' > ? OR l.' . $table->createdAtColumn . ' IS NULL)';
             $params[] = $now->modify('-' . $this->settleSeconds . ' seconds')->format($format);
             $params[] = $now->modify('+' . $this->futureGraceSeconds . ' seconds')->format($format);
             $types[]  = ParameterType::STRING;
