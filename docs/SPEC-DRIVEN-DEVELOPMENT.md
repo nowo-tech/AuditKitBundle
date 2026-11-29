@@ -58,9 +58,9 @@ Full acceptance criteria: [`spec.md`](../specs/001-baseline/spec.md).
 
 ## Functional scope
 
-**In scope:** optional traits, Doctrine entity listener, configurable `user_class` and field names, guest/CLI-safe blame handling, `#[Auditable(enabled: false)]`.
+**In scope:** optional traits, Doctrine entity listener, configurable `user_class` and field names, guest/CLI-safe blame handling, `#[Auditable(enabled: false)]`, the action log (1.x, spec [`003`](../specs/003-action-log/spec.md)), traceability (2.2, spec [`006`](../specs/006-traceability/spec.md)) and the tamper-evident hash chain over the action log (2.3–2.4, `FR-SEAL-*` in the baseline spec, [SEALING.md](SEALING.md)).
 
-**Out of scope:** auth flows (AuthKitBundle), user account state (UserKitBundle), revision history tables, Envers, soft-delete columns.
+**Out of scope:** auth flows (AuthKitBundle), user account state (UserKitBundle), field-level entity revision history tables, Envers, soft-delete columns.
 
 ---
 
