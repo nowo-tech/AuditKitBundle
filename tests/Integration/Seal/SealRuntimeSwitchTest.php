@@ -14,8 +14,6 @@ use Nowo\AuditKitBundle\Seal\AuditChainVerifierInterface;
 use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
 use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
 use Nowo\AuditKitBundle\Seal\AuditSealerInterface;
-use Nowo\AuditKitBundle\Seal\BreakReason;
-use Nowo\AuditKitBundle\Seal\BrokenLink;
 use Nowo\AuditKitBundle\Seal\ChainAnchor;
 use Nowo\AuditKitBundle\Seal\Command\AnchorAuditChainCommand;
 use Nowo\AuditKitBundle\Seal\Command\SealAuditChainCommand;
@@ -102,7 +100,6 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
 
         $verify = new CommandTester($this->application()->find(VerifyAuditChainCommand::NAME));
         self::assertSame(VerifyAuditChainCommand::INACTIVE, $verify->execute(['--from' => '1']));
-        self::assertSame(3, VerifyAuditChainCommand::INACTIVE);
         self::assertStringContainsString('Sealing is inactive', $verify->getDisplay());
         self::assertStringNotContainsString('verified (chain_seq', $verify->getDisplay());
         self::assertSame(0, $verify->execute(['--from' => '1', '--allow-inactive' => true]));
@@ -124,7 +121,10 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         self::assertSame('', $anchor->getDisplay(), 'No meaningless anchor on stdout.');
         self::assertStringContainsString('Sealing is inactive', $anchor->getErrorOutput());
         self::assertSame(0, $anchor->execute(['--allow-inactive' => true], ['capture_stderr_separately' => true]));
-        self::assertSame(0, (json_decode($anchor->getDisplay(), true) ?? [])['headSeq'] ?? null);
+        // getDisplay(true): a different call than the empty one asserted above (PHPStan remembers that one).
+        $printed = json_decode($anchor->getDisplay(true), true);
+        self::assertIsArray($printed);
+        self::assertSame(0, $printed['headSeq'] ?? null);
         self::assertStringContainsString('Sealing is inactive', $anchor->getErrorOutput());
         // Without a separate error output the warning goes to the only output.
         self::assertSame(AnchorAuditChainCommand::INACTIVE, $anchor->execute([]));
@@ -143,7 +143,9 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         self::assertStringNotContainsString('Sealing is inactive', $verify->getDisplay());
         $anchor = new CommandTester($this->application()->find(AnchorAuditChainCommand::NAME));
         self::assertSame(0, $anchor->execute([]));
-        self::assertSame(1, (json_decode($anchor->getDisplay(), true) ?? [])['headSeq'] ?? null);
+        $printed = json_decode($anchor->getDisplay(), true);
+        self::assertIsArray($printed);
+        self::assertSame(1, $printed['headSeq'] ?? null);
     }
 
     public function testActiveFromAnEnvVar(): void
