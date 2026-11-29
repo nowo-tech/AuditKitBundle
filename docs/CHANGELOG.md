@@ -62,7 +62,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - `nowo_audit_kit.sealing.active` (default `true`, env-capable: `'%env(bool:AUDIT_SEAL_ACTIVE)%'`): runtime switch of the hash chain while `sealing.enabled` (compile time) is on. While inactive nothing is sealed, verified or anchored (no-op results), `checkpoint()` only runs the host delete and writes no entry (also in `nowo:audit-kit:action-log:purge`), `AuditChainReaderInterface::enabled()` is `false` and the reader answers an empty chain; `redact()` / `redactInvolving()` keep working (they mark sealed rows and append their signed entry, so the chain verifies once active again). See [SEALING.md](SEALING.md#runtime-switch).
-- `nowo_audit_kit.sealing.signing.allow_unsigned` (default `false`): production guard. With `signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false, every call that writes or verifies chain entries throws `Nowo\AuditKitBundle\Seal\SealNotReadyException` with an explanation; `true` keeps the 2.3.0 behaviour (warning `audit.chain.unsigned` only). Dev and test (`kernel.debug` true) are unchanged.
+- `nowo_audit_kit.sealing.signing.allow_unsigned` (default `false`): production guard. With `signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false, every call that writes or verifies chain entries throws `Nowo\AuditKitBundle\Seal\SealNotReadyException` with an explanation; `true` keeps the 2.3 behaviour (warning `audit.chain.unsigned` only). Dev and test (`kernel.debug` true) are unchanged. **Behaviour change** for production hosts with an unsigned chain: see [UPGRADING](UPGRADING.md#to-240).
 
 ### Fixed
 

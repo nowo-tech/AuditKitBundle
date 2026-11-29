@@ -3,7 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
-- [To 2.3.1](#to-231)
+- [To 2.4.0](#to-240)
 - [To 2.3.0](#to-230)
 - [To 2.2.0](#to-220)
 - [To 2.1.0](#to-210)
@@ -67,9 +67,15 @@
 
 ## Unreleased
 
-## To 2.3.1
+## To 2.4.0
 
-From **2.3.0**:
+> **Behaviour change — production guard.** With `sealing.enabled: true`, `sealing.signing.algorithm: none` (no
+> `signing.service`) and `kernel.debug` false, the chain now **throws** `SealNotReadyException` on the first call
+> that writes or verifies chain entries (seal, verify, anchor, checkpoint/purge, redaction) instead of only logging
+> `audit.chain.unsigned`. Configure a signing key, or set `sealing.signing.allow_unsigned: true` to keep the 2.3
+> behaviour, **before** you deploy 2.4.0. Dev and test (`kernel.debug` true) are not affected.
+
+From **2.3.x**:
 
 ```bash
 composer update nowo-tech/audit-kit-bundle

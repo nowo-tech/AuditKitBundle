@@ -15,14 +15,14 @@ use const FILTER_NULL_ON_FAILURE;
 use const FILTER_VALIDATE_BOOL;
 
 /**
- * Since 2.3.1: runtime state of the hash chain while `sealing.enabled` (compile time) is on.
+ * Since 2.4.0: runtime state of the hash chain while `sealing.enabled` (compile time) is on.
  *
  * `sealing.active` may be an env placeholder (`%env(bool:AUDIT_SEAL_ACTIVE)%`): the container resolves it when it
  * builds this service, and {@see self::active()} normalises the value on every call (no static state, nothing cached
  * here). {@see self::assertSigned()} is the production guard: unsigned chain entries are refused when the kernel is
  * not in debug mode, unless `signing.allow_unsigned` is true.
  *
- * @since 2.3.1
+ * @since 2.4.0
  */
 final readonly class SealActivation
 {

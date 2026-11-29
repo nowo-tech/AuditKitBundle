@@ -31,7 +31,7 @@ use Symfony\Component\Messenger\Stamp\HandledStamp;
 use function str_repeat;
 
 /**
- * Since 2.3.1: the runtime switch `sealing.active` (env-capable) and the production guard of an unsigned chain.
+ * Since 2.4.0: the runtime switch `sealing.active` (env-capable) and the production guard of an unsigned chain.
  */
 final class SealRuntimeSwitchTest extends SealKernelTestCase
 {

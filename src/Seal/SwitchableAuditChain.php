@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Nowo\AuditKitBundle\Seal;
 
 /**
- * Since 2.3.1: what every chain port resolves to while `sealing.enabled` is on. It asks {@see SealActivation} on every
+ * Since 2.4.0: what every chain port resolves to while `sealing.enabled` is on. It asks {@see SealActivation} on every
  * call whether the chain is active (`sealing.active`, env-capable) and delegates to the DBAL services, or answers like
  * {@see NullAuditChain} while it is inactive:
  *
@@ -20,7 +20,7 @@ namespace Nowo\AuditKitBundle\Seal;
  * Every call that writes or verifies chain entries first runs {@see SealActivation::assertSigned()} (the production
  * guard). No state is kept here (FrankenPHP worker mode).
  *
- * @since 2.3.1
+ * @since 2.4.0
  */
 final readonly class SwitchableAuditChain implements AuditSealerInterface, AuditChainVerifierInterface, AuditCheckpointWriterInterface, AuditRedactorInterface, AuditChainReaderInterface, AuditChainAnchorInterface
 {

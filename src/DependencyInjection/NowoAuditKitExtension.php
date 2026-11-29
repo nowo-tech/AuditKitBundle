@@ -121,7 +121,7 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
             return;
         }
 
-        // Since 2.3.1: the sealing node is left out here. Env values ("%env(bool:...)%") are not placeholders yet while
+        // Since 2.4.0: the sealing node is left out here. Env values ("%env(bool:...)%") are not placeholders yet while
         // extensions prepend, so a boolean node would reject them; load() validates sealing with placeholders resolved.
         $configs = array_map(static fn (array $config): array => array_diff_key($config, ['sealing' => true]), $container->getExtensionConfig(Configuration::ALIAS));
         $config  = $this->processConfiguration(new Configuration(), $configs);
@@ -394,7 +394,7 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
     /**
      * Since 2.3: the hash chain. Every port is always resolvable: {@see NullAuditChain} while `sealing.enabled` is off,
      * {@see SwitchableAuditChain} over the DBAL services when it is on (which needs the action log and symfony/lock);
-     * since 2.3.1 that one follows the runtime switch `sealing.active`.
+     * since 2.4.0 that one follows the runtime switch `sealing.active`.
      *
      * @param array{enabled: bool|string, active: bool|string, table_prefix: string, batch_size: int, settle_seconds: int, lookback_ids: int, start_after_id: ?int, unsealed_grace_seconds: int, verify_batch_size: int, lock_factory: string, lock_key: ?string, lock_ttl: int, lock_wait_seconds: int, fields: array{plain: list<string>, keys: list<string>, personal: list<string>}, signing: array{algorithm: string, key: ?string, key_id: string, service: ?string, allow_unsigned: bool}} $config
      */

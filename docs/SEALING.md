@@ -9,7 +9,7 @@ redaction redacts nothing, `anchor()` returns an unsigned genesis anchor without
 nullables or service locators. No table, command, Messenger handler or schema listener is registered then.
 
 `sealing.enabled` is read when the container is compiled; switch the chain at runtime with `sealing.active` (since
-2.3.1, see [Runtime switch](#runtime-switch)).
+2.4.0, see [Runtime switch](#runtime-switch)).
 
 **Nothing in the kit seals on its own:** no listener, subscriber or scheduler dispatches `SealAuditChainMessage`;
 sealing only happens when the host dispatches that message (e.g. from a Scheduler recurring message) or runs
@@ -52,7 +52,7 @@ sealed row breaks the chain from that row on, and `nowo:audit-kit:verify` names 
 
 ## Runtime switch
 
-Since 2.3.1. `sealing.enabled` stays the compile-time switch (tables, services, commands and handlers registered) and
+Since 2.4.0. `sealing.enabled` stays the compile-time switch (tables, services, commands and handlers registered) and
 must be a literal boolean: an env value there is a container error, because a compiled placeholder would always count
 as `true`. `sealing.active` (default `true`) is the runtime switch and accepts an env value:
 
@@ -318,7 +318,7 @@ available to your own provider's `verify()` (match on `keyId`), or verify histor
 
 ### Production guard
 
-Since 2.3.1. With `signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false, every call that writes
+Since 2.4.0. With `signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false, every call that writes
 or verifies chain entries — `seal()`, `verify()`, `verifyAnchor()`, `anchor()`, `checkpoint()` (before the host delete
 runs) while the chain is active, and `redact()` / `redactInvolving()` always — throws
 `Nowo\AuditKitBundle\Seal\SealNotReadyException` (a `LogicException`; nothing written) explaining how to configure a

@@ -7,10 +7,10 @@ namespace Nowo\AuditKitBundle\Seal;
 use LogicException;
 
 /**
- * Since 2.3.1: the hash chain is misconfigured for this environment (e.g. active and unsigned in production, or a
+ * Since 2.4.0: the hash chain is misconfigured for this environment (e.g. active and unsigned in production, or a
  * `sealing.active` value that is not a boolean). Nothing was written. Fix the configuration; retrying does not help.
  *
- * @since 2.3.1
+ * @since 2.4.0
  */
 final class SealNotReadyException extends LogicException
 {
