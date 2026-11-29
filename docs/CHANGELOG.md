@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[2.4.1] - 2026-11-29](#241---2026-11-29)
 - [[2.4.0] - 2026-11-29](#240---2026-11-29)
 - [[2.3.0] - 2026-11-29](#230---2026-11-29)
 - [[2.2.0] - 2026-11-28](#220---2026-11-28)
@@ -60,6 +61,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-11-29
+
 ### Fixed
 
 - ZES-v-I2: while inactive, the production guard of an unsigned chain refused a `checkpoint()` with a delete (and the purge) whenever the chain had entries. It now fires only when a sealed row is still in the action log, i.e. when the delete could remove one (it fails closed: the delete is opaque, so any such row counts). A chain whose sealed rows are all gone no longer holds back retention.
@@ -71,6 +74,8 @@ All notable changes to this project will be documented in this file.
 ### Tests
 
 - ZES-v-I3: a host-defined `env(AUDIT_SEAL_ACTIVE)` parameter overrides the bundle default.
+
+[2.4.1]: https://github.com/nowo-tech/AuditKitBundle/releases/tag/v2.4.1
 
 ## [2.4.0] - 2026-11-29
 
