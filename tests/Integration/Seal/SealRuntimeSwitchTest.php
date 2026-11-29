@@ -17,7 +17,9 @@ use Nowo\AuditKitBundle\Seal\AuditSealerInterface;
 use Nowo\AuditKitBundle\Seal\BreakReason;
 use Nowo\AuditKitBundle\Seal\BrokenLink;
 use Nowo\AuditKitBundle\Seal\ChainAnchor;
+use Nowo\AuditKitBundle\Seal\Command\AnchorAuditChainCommand;
 use Nowo\AuditKitBundle\Seal\Command\SealAuditChainCommand;
+use Nowo\AuditKitBundle\Seal\Command\VerifyAuditChainCommand;
 use Nowo\AuditKitBundle\Seal\Messenger\SealAuditChainMessage;
 use Nowo\AuditKitBundle\Seal\SealActivation;
 use Nowo\AuditKitBundle\Seal\SealAlgorithm;
@@ -28,7 +30,12 @@ use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Stamp\HandledStamp;
 
+use function file_put_contents;
+use function json_decode;
+use function json_encode;
 use function str_repeat;
+use function sys_get_temp_dir;
+use function unlink;
 
 /**
  * Since 2.4.0: the runtime switch `sealing.active` (env-capable) and the production guard of an unsigned chain.
@@ -83,6 +90,59 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         self::assertInstanceOf(SealRunResult::class, $sealed);
         self::assertSame(0, $sealed->sealed);
         self::assertSame(0, $this->sealCount());
+    }
+
+    /** ZES-AK-L1: verify, verify --anchor and anchor warn and exit 3 while inactive, so monitoring does not go green. */
+    public function testIntegrityCommandsWarnAndExitThreeWhileInactive(): void
+    {
+        $_SERVER[self::ENV] = '0';
+        $this->boot(['active' => '%env(bool:' . self::ENV . ')%']);
+        $this->log(2, $this->user('alice'));
+
+        $verify = new CommandTester($this->application()->find(VerifyAuditChainCommand::NAME));
+        self::assertSame(VerifyAuditChainCommand::INACTIVE, $verify->execute(['--from' => '1']));
+        self::assertSame(3, VerifyAuditChainCommand::INACTIVE);
+        self::assertStringContainsString('Sealing is inactive', $verify->getDisplay());
+        self::assertStringNotContainsString('verified (chain_seq', $verify->getDisplay());
+        self::assertSame(0, $verify->execute(['--from' => '1', '--allow-inactive' => true]));
+        self::assertStringContainsString('Sealing is inactive', $verify->getDisplay());
+
+        $file = sys_get_temp_dir() . '/nowo-audit-kit-inactive-anchor.json';
+        file_put_contents($file, (string) json_encode((new ChainAnchor(SealAlgorithm::V1, 5, str_repeat('a', 64), 5, new DateTimeImmutable()))->toArray()));
+        try {
+            self::assertSame(VerifyAuditChainCommand::INACTIVE, $verify->execute(['--anchor' => $file]));
+            self::assertStringContainsString('Sealing is inactive', $verify->getDisplay());
+            self::assertStringNotContainsString('matches the chain', $verify->getDisplay());
+            self::assertSame(0, $verify->execute(['--anchor' => $file, '--allow-inactive' => true]));
+        } finally {
+            unlink($file);
+        }
+
+        $anchor = new CommandTester($this->application()->find(AnchorAuditChainCommand::NAME));
+        self::assertSame(AnchorAuditChainCommand::INACTIVE, $anchor->execute([], ['capture_stderr_separately' => true]));
+        self::assertSame('', $anchor->getDisplay(), 'No meaningless anchor on stdout.');
+        self::assertStringContainsString('Sealing is inactive', $anchor->getErrorOutput());
+        self::assertSame(0, $anchor->execute(['--allow-inactive' => true], ['capture_stderr_separately' => true]));
+        self::assertSame(0, (json_decode($anchor->getDisplay(), true) ?? [])['headSeq'] ?? null);
+        self::assertStringContainsString('Sealing is inactive', $anchor->getErrorOutput());
+        // Without a separate error output the warning goes to the only output.
+        self::assertSame(AnchorAuditChainCommand::INACTIVE, $anchor->execute([]));
+        self::assertStringContainsString('Sealing is inactive', $anchor->getDisplay());
+        self::assertSame(0, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM nowo_audit_anchor'));
+    }
+
+    public function testIntegrityCommandsSucceedWhileActive(): void
+    {
+        $this->boot();
+        $this->log(1, $this->user('alice'));
+        $this->sealer()->seal();
+
+        $verify = new CommandTester($this->application()->find(VerifyAuditChainCommand::NAME));
+        self::assertSame(0, $verify->execute(['--from' => '1']));
+        self::assertStringNotContainsString('Sealing is inactive', $verify->getDisplay());
+        $anchor = new CommandTester($this->application()->find(AnchorAuditChainCommand::NAME));
+        self::assertSame(0, $anchor->execute([]));
+        self::assertSame(1, (json_decode($anchor->getDisplay(), true) ?? [])['headSeq'] ?? null);
     }
 
     public function testActiveFromAnEnvVar(): void

@@ -473,19 +473,21 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
         $container->register(SwitchableAuditChain::class, SwitchableAuditChain::class)->setArguments([
             new Reference(SealActivation::class),
             ...array_map(static fn (string $service): Reference => new Reference($service), array_values($ports)),
+            $logger,
         ]);
         foreach (array_keys($ports) as $port) {
             $container->setAlias($port, SwitchableAuditChain::class);
         }
 
+        $reader   = new Reference(AuditChainReaderInterface::class);
         $commands = [
-            SealAuditChainCommand::class   => [SealAuditChainCommand::NAME, AuditSealerInterface::class],
-            VerifyAuditChainCommand::class => [VerifyAuditChainCommand::NAME, AuditChainVerifierInterface::class],
-            AnchorAuditChainCommand::class => [AnchorAuditChainCommand::NAME, AuditChainAnchorInterface::class],
+            SealAuditChainCommand::class   => [SealAuditChainCommand::NAME, [new Reference(AuditSealerInterface::class)]],
+            VerifyAuditChainCommand::class => [VerifyAuditChainCommand::NAME, [new Reference(AuditChainVerifierInterface::class), $reader]],
+            AnchorAuditChainCommand::class => [AnchorAuditChainCommand::NAME, [new Reference(AuditChainAnchorInterface::class), $reader]],
         ];
-        foreach ($commands as $class => [$name, $port]) {
+        foreach ($commands as $class => [$name, $arguments]) {
             $container->register($class, $class)
-                ->setArguments([new Reference($port)])
+                ->setArguments($arguments)
                 ->addTag('console.command', ['command' => $name]);
         }
 

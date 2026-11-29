@@ -6,6 +6,7 @@ namespace Nowo\AuditKitBundle\Seal\Command;
 
 use InvalidArgumentException;
 use JsonException;
+use Nowo\AuditKitBundle\Seal\AuditChainReaderInterface;
 use Nowo\AuditKitBundle\Seal\AuditChainVerifierInterface;
 use Nowo\AuditKitBundle\Seal\BrokenLink;
 use Nowo\AuditKitBundle\Seal\ChainAnchor;
@@ -26,17 +27,25 @@ use function sprintf;
 use const JSON_THROW_ON_ERROR;
 
 /**
- * Since 2.3: verifies the hash chain; exit 1 on the first broken row.
+ * Since 2.3: verifies the hash chain; exit 1 on the first broken row. Since 2.4.0: exit {@see self::INACTIVE} (3) with
+ * a warning while the chain is switched off (`sealing.active` false), unless `--allow-inactive`.
  *
  * @since 2.3.0
  */
-#[AsCommand(name: self::NAME, description: 'Verify the action log hash chain (exit 1 on the first broken row)')]
+#[AsCommand(name: self::NAME, description: 'Verify the action log hash chain (exit 1 on the first broken row, 3 while sealing is inactive)')]
 final class VerifyAuditChainCommand extends Command
 {
     public const NAME = 'nowo:audit-kit:verify';
 
-    public function __construct(private readonly AuditChainVerifierInterface $verifier)
-    {
+    /** Since 2.4.0: exit code while the chain is inactive (nothing was verified). */
+    public const INACTIVE = 3;
+
+    public const INACTIVE_WARNING = 'Sealing is inactive (nowo_audit_kit.sealing.active is false): nothing was verified.';
+
+    public function __construct(
+        private readonly AuditChainVerifierInterface $verifier,
+        private readonly ?AuditChainReaderInterface $reader = null,
+    ) {
         parent::__construct();
     }
 
@@ -45,7 +54,8 @@ final class VerifyAuditChainCommand extends Command
         $this
             ->addOption('from', null, InputOption::VALUE_REQUIRED, 'First chain_seq to check (default: after the latest checkpoint; 1 walks from genesis)')
             ->addOption('limit', null, InputOption::VALUE_REQUIRED, 'Check at most this many rows')
-            ->addOption('anchor', null, InputOption::VALUE_REQUIRED, 'Check this anchor JSON file (nowo:audit-kit:anchor output) against the chain instead');
+            ->addOption('anchor', null, InputOption::VALUE_REQUIRED, 'Check this anchor JSON file (nowo:audit-kit:anchor output) against the chain instead')
+            ->addOption('allow-inactive', null, InputOption::VALUE_NONE, 'Exit 0 (still with a warning) while sealing is inactive, instead of 3');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -61,10 +71,14 @@ final class VerifyAuditChainCommand extends Command
 
         $anchorFile = $input->getOption('anchor');
         if (is_string($anchorFile)) {
-            return $this->verifyAnchorFile($io, $anchorFile);
+            return $this->verifyAnchorFile($io, $anchorFile, $input->getOption('allow-inactive') === true);
         }
 
         $result = $this->verifier->verify($from === null ? null : (int) $from, $limit === null ? null : (int) $limit);
+        if ($this->reader?->enabled() === false) {
+            return $this->inactive($io, $input->getOption('allow-inactive') === true);
+        }
+
         if ($result->firstBroken instanceof BrokenLink) {
             $io->error(sprintf(
                 'Broken at chain_seq %d (action log id %s): %s. Checked %d row(s) from %d.',
@@ -83,7 +97,7 @@ final class VerifyAuditChainCommand extends Command
         return Command::SUCCESS;
     }
 
-    private function verifyAnchorFile(SymfonyStyle $io, string $file): int
+    private function verifyAnchorFile(SymfonyStyle $io, string $file, bool $allowInactive): int
     {
         $json = is_file($file) ? file_get_contents($file) : false;
         try {
@@ -96,6 +110,10 @@ final class VerifyAuditChainCommand extends Command
         }
 
         $result = $this->verifier->verifyAnchor($anchor);
+        if ($this->reader?->enabled() === false) {
+            return $this->inactive($io, $allowInactive);
+        }
+
         if ($result->firstBroken instanceof BrokenLink) {
             $io->error(sprintf('Anchor at chain_seq %d does not match the chain: %s.', $anchor->headSeq, $result->firstBroken->reason->value));
 
@@ -105,5 +123,13 @@ final class VerifyAuditChainCommand extends Command
         $io->success(sprintf('Anchor at chain_seq %d (%s) matches the chain; head %d.', $anchor->headSeq, $anchor->headHash, $result->headSeq));
 
         return Command::SUCCESS;
+    }
+
+    /** ZES-AK-L1: a monitoring job keyed on the exit code must not go green while nothing is checked. */
+    private function inactive(SymfonyStyle $io, bool $allowInactive): int
+    {
+        $io->warning(self::INACTIVE_WARNING);
+
+        return $allowInactive ? Command::SUCCESS : self::INACTIVE;
     }
 }

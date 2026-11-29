@@ -213,7 +213,7 @@ delete), so you can inject them without nullables. No table, command or handler 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `sealing.enabled` | bool | `false` | Compile-time switch: register the DBAL chain services, the commands `nowo:audit-kit:seal` / `verify` / `anchor`, the Messenger handlers and the schema listener. Needs `action_log.entity_class` and symfony/lock. Must be a literal boolean: an env value (`%env(bool:...)%`) is a container error since 2.4.0 — use `active`. |
-| `sealing.active` | bool (env) | `true` | Since 2.4.0: runtime switch while `enabled` is on; accepts `'%env(bool:AUDIT_SEAL_ACTIVE)%'`. While false nothing is sealed, verified or anchored, `checkpoint()` only runs the delete (no entry), `enabled()` is false, and `redact()` / `redactInvolving()` still mark sealed rows and append their entry. See [SEALING.md](SEALING.md#runtime-switch). |
+| `sealing.active` | bool (env) | `true` | Since 2.4.0: runtime switch while `enabled` is on; accepts `'%env(bool:AUDIT_SEAL_ACTIVE)%'`. While false nothing is sealed, verified or anchored (the `verify` / `anchor` commands warn and exit 3, the ports log `audit.chain.inactive`), `checkpoint()` only runs the delete (no entry), `enabled()` is false, and `redact()` / `redactInvolving()` still mark sealed rows and append their entry. See [SEALING.md](SEALING.md#runtime-switch). |
 | `sealing.table_prefix` | string | `nowo_audit_` | Prefix of `<prefix>seal`, `<prefix>checkpoint`, `<prefix>anchor` (lowercase letters, digits, `_`). |
 | `sealing.batch_size` | int | `500` | Rows sealed per transaction (1–5000). |
 | `sealing.settle_seconds` | int | `2` | Rows younger than this (`created_at`) wait for the next run. |

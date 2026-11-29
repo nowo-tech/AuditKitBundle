@@ -73,8 +73,9 @@ new value up when it restarts or its container is rebuilt). While `active` is fa
 | Call | While inactive |
 |------|----------------|
 | `seal()`, `nowo:audit-kit:seal`, `SealAuditChainMessage` | nothing sealed: `SealRunResult` with `sealed` 0 (`headSeq` 0, genesis hash) |
-| `verify()`, `verifyAnchor()`, `nowo:audit-kit:verify`, `VerifyAuditChainMessage` | an empty successful run (`ok`, 0 rows); no event |
-| `anchor()`, `nowo:audit-kit:anchor` | an unsigned genesis anchor, not stored, no event |
+| `verify()`, `verifyAnchor()`, `VerifyAuditChainMessage` | an empty successful run (`ok`, 0 rows); no event; logs the warning `audit.chain.inactive` |
+| `anchor()` | an unsigned genesis anchor, not stored, no event; logs the warning `audit.chain.inactive` |
+| `nowo:audit-kit:verify`, `verify --anchor=<file>`, `nowo:audit-kit:anchor` | print a warning ("Sealing is inactive … nothing was verified / anchored"), print no result or anchor, and **exit 3**; `--allow-inactive` keeps the warning and exits 0 (`anchor` then prints the genesis anchor) |
 | `checkpoint()` (also `nowo:audit-kit:action-log:purge`) | runs the host delete only; **no checkpoint entry**, returns `null` |
 | `redact()`, `redactInvolving()` | **unchanged**: under the seal lock, mark the sealed rows (salt dropped) and append the signed redaction entry; nothing written when no sealed row matches |
 | `AuditChainReaderInterface` | `enabled()` false; an empty chain (`head()` genesis, `unsealedCount()` 0, no seals, checkpoints or anchors) |
@@ -210,7 +211,9 @@ Actor and subject are personal because their columns are `ON DELETE SET NULL`: d
 ## Verification
 
 `nowo:audit-kit:verify [--from=<seq>] [--limit=<n>]` or `AuditChainVerifierInterface::verify()` (Messenger:
-`VerifyAuditChainMessage`). Exit code 1 and the first broken `chain_seq` on a break, 0 otherwise.
+`VerifyAuditChainMessage`). Exit code 1 and the first broken `chain_seq` on a break, 3 while the chain is inactive
+(`sealing.active` false: nothing was verified; `--allow-inactive` exits 0 with the warning), 2 for invalid options or an
+unreadable anchor file, 0 otherwise. Key monitoring on "exit 0", not on "exit not 1".
 
 By default it starts at the latest checkpoint entry (FR-033); `--from=1` (`verify(fromSeq: 1)`) walks the whole chain
 from genesis. **The nightly run must use `--from=1` / `verify(fromSeq: 1)`**: a default run does not look at rows
@@ -289,7 +292,8 @@ read before the rewrite would be committed after the redaction with the old valu
 ## Head anchors
 
 `AuditChainAnchorInterface::anchor(bool $force = false)` (command `nowo:audit-kit:anchor [--force]`, run it daily)
-always describes the **current** head: `{algo, headSeq, headHash, rowCount, checkpointCount, redactionCount, createdAt,
+(exit 3 and no anchor while the chain is inactive, see [Runtime switch](#runtime-switch)) always describes the
+**current** head: `{algo, headSeq, headHash, rowCount, checkpointCount, redactionCount, createdAt,
 signature, keyId, signatureAlgorithm}` (counts are the entries of each kind up to the head). It is stored, logged as
 `audit.chain.head` and dispatched as `AuditChainAnchoredEvent`. Without `--force` a stored anchor of today is returned
 instead only when it is not dated in the future, describes that same head and counts, and its signature verifies;
@@ -345,7 +349,9 @@ behaviour (every verification run logs `audit.chain.unsigned`). With `kernel.deb
 | `AuditChainAnchorInterface::anchor(bool $force)` → `ChainAnchor` | daily anchor |
 | `AuditSealKeyProviderInterface` | host signing port (`keyId()`, `algorithm()`, `sign()`, `verify()`) |
 
-Commands: `nowo:audit-kit:seal`, `nowo:audit-kit:verify [--from] [--limit] [--anchor]`, `nowo:audit-kit:anchor`.
+Commands: `nowo:audit-kit:seal`, `nowo:audit-kit:verify [--from] [--limit] [--anchor] [--allow-inactive]`,
+`nowo:audit-kit:anchor [--force] [--allow-inactive]`. Exit codes: 0 success, 1 broken chain (verify), 2 invalid input
+(verify), 3 chain inactive (verify, anchor), 75 lock conflict (seal, purge).
 Messages: `SealAuditChainMessage`, `VerifyAuditChainMessage` (handlers registered when symfony/messenger is installed).
 Events: `AuditChainVerifiedEvent`, `AuditChainBrokenEvent`, `AuditChainAnchoredEvent`.
 
