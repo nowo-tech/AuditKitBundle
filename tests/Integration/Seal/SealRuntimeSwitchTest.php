@@ -47,7 +47,7 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
 
     protected function tearDown(): void
     {
-        unset($_SERVER[self::ENV], $_SERVER['AUDIT_SEAL_ACTIVE'], $_ENV['AUDIT_SEAL_ACTIVE']);
+        unset($_SERVER[self::ENV], $_SERVER['AUDIT_SEAL_ACTIVE']);
         parent::tearDown();
     }
 
@@ -153,7 +153,7 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
     /** ZES-AK-I1: the documented variable has a default ("true"), so leaving it unset does not break the ports. */
     public function testTheDocumentedVariableDefaultsToActive(): void
     {
-        unset($_SERVER['AUDIT_SEAL_ACTIVE'], $_ENV['AUDIT_SEAL_ACTIVE']);
+        unset($_SERVER['AUDIT_SEAL_ACTIVE']);
         self::assertFalse(getenv('AUDIT_SEAL_ACTIVE'));
         $this->boot(['active' => '%env(bool:AUDIT_SEAL_ACTIVE)%']);
         self::assertTrue($this->reader()->enabled());
