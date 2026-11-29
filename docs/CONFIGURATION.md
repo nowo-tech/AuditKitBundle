@@ -235,6 +235,8 @@ delete), so you can inject them without nullables. No table, command or handler 
 | `sealing.signing.service` | service id\|null | `null` | Your `AuditSealKeyProviderInterface` (overrides algorithm / key). |
 | `sealing.signing.allow_unsigned` | bool | `false` | Since 2.4.0: with algorithm `none` (no `service`) and `kernel.debug` false, every call that writes or verifies chain entries throws `SealNotReadyException`. `true` keeps the warning-only behaviour of 2.3.0. Dev / test (`kernel.debug` true) are not affected. |
 
+Messenger (`SealAuditChainMessage`, `VerifyAuditChainMessage`): handled synchronously unless you route them; transient failures follow the transport's retry strategy, `SealNotReadyException` is not retried, failed messages go to the failure transport. See [SEALING.md](SEALING.md#messenger).
+
 ```yaml
 nowo_audit_kit:
     action_log:

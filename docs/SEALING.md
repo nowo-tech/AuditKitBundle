@@ -25,6 +25,7 @@ sealing only happens when the host dispatches that message (e.g. from a Schedule
 - [Personal and plain fields](#personal-and-plain-fields)
 - [Sealing](#sealing)
 - [Verification](#verification)
+- [Messenger](#messenger)
 - [Checkpoints and pruning](#checkpoints-and-pruning)
 - [Erasure (redaction)](#erasure-redaction)
 - [Head anchors](#head-anchors)
@@ -252,6 +253,37 @@ row whose checkpoint lies outside its range as `row_missing`.
 The result is a `VerificationResult` (`ok`, `checkedFrom`, `checkedTo`, `rowsChecked`, `headSeq`, `headHash`,
 `firstBroken {chainSeq, actionLogId, reason}`, `startedAt`, `finishedAt`, `toArray()`). Every run dispatches
 `AuditChainVerifiedEvent`; a break also dispatches `AuditChainBrokenEvent` (PSR-14 dispatcher).
+
+## Messenger
+
+Since 2.3 (policy documented in 2.4.0, REQ-MSG-001). With symfony/messenger installed the extension registers two
+handlers (tag `messenger.message_handler`; the classes also carry `#[AsMessageHandler]`):
+
+| Message | Handler | Returns |
+|---------|---------|---------|
+| `SealAuditChainMessage(?int $limit)` | `SealAuditChainHandler` → `AuditSealerInterface::seal()` | `SealRunResult` |
+| `VerifyAuditChainMessage(?int $fromSeq, ?int $limit)` | `VerifyAuditChainHandler` → `AuditChainVerifierInterface::verify()` | `VerificationResult` |
+
+- **Transport.** The kit routes nothing: both messages are handled **synchronously** unless you route them
+  (`framework.messenger.routing`). Routing them to an async transport is fine (e.g. a Scheduler recurring message every
+  minute for the sealer, nightly for `VerifyAuditChainMessage(fromSeq: 1)`); the handler's result is then only
+  available through the events (`AuditChainVerifiedEvent`, `AuditChainBrokenEvent`) and the logs.
+- **Serialization.** Both messages are `final readonly` with nullable integers only; the default PHP or Symfony
+  Serializer transport serializer handles them, no payload is personal data.
+- **Retries.** A transient failure (database, connection) is retried by the transport's retry strategy, which is safe:
+  - the sealer resumes where the chain stands (each batch is one transaction; a batch rolled back seals nothing, and a
+    busy seal lock returns `locked` at once, without an exception);
+  - verification only reads.
+
+  `SealNotReadyException` (misconfiguration: unsigned chain in production, a `sealing.active` value that is not a
+  boolean) implements Messenger's `UnrecoverableExceptionInterface`: it is **not** retried.
+- **Failure transport.** A message that exhausts its retries, or fails with `SealNotReadyException`, goes to the
+  transport's failure transport when one is configured (`framework.messenger.failure_transport`), otherwise it is
+  dropped after the retries. Messenger logs every handler failure (message class, exception) on its own channel; the
+  kit's handlers add no log of their own and never log message payloads. Fix the cause, then
+  `messenger:failed:retry`; the next scheduled message does the same work anyway.
+- **Idempotency.** Both handlers can run twice: a second seal run seals only what is still unsealed, a second
+  verification reports the same result (REQ-RUNTIME-003).
 
 ## Checkpoints and pruning
 
