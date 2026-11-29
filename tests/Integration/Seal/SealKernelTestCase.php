@@ -43,11 +43,12 @@ abstract class SealKernelTestCase extends TestCase
 
     /**
      * @param array<string, mixed> $sealing
+     * @param bool $debug kernel.debug
      */
-    protected function boot(array $sealing = []): void
+    protected function boot(array $sealing = [], bool $debug = false): void
     {
         (new Filesystem())->remove(sys_get_temp_dir() . '/nowo-audit-kit-seal-kernel');
-        $this->kernel = new SealTestKernel($sealing);
+        $this->kernel = new SealTestKernel($sealing, true, null, $debug);
         $this->kernel->boot();
 
         $em = $this->kernel->getContainer()->get('doctrine.orm.entity_manager');

@@ -13,6 +13,12 @@ use Nowo\AuditKitBundle\Seal\AuditChainVerifierInterface;
 use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
 use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
 use Nowo\AuditKitBundle\Seal\AuditSealerInterface;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditChainAnchor;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditChainReader;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditChainVerifier;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditCheckpointWriter;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditRedactor;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditSealer;
 use Nowo\AuditKitBundle\Seal\Dbal\SealStore;
 use Nowo\AuditKitBundle\Seal\Event\AuditChainAnchoredEvent;
 use Nowo\AuditKitBundle\Seal\Event\AuditChainBrokenEvent;
@@ -46,13 +52,15 @@ final class SealTestKernel extends Kernel
      * @param array<string, mixed> $sealing overrides of `nowo_audit_kit.sealing`
      * @param bool $withActionLog false configures no action log entity
      * @param string|null $databaseUrl a real database (Database suite) instead of in-memory SQLite
+     * @param bool $debug kernel.debug (false: the production guard of an unsigned chain applies)
      */
     public function __construct(
         private readonly array $sealing = [],
         private readonly bool $withActionLog = true,
         private readonly ?string $databaseUrl = null,
+        bool $debug = false,
     ) {
-        parent::__construct('seal' . substr(md5(serialize([$sealing, $withActionLog, $databaseUrl])), 0, 10), false);
+        parent::__construct('seal' . substr(md5(serialize([$sealing, $withActionLog, $databaseUrl, $debug])), 0, 10), $debug);
     }
 
     public function registerBundles(): iterable
@@ -101,7 +109,8 @@ final class SealTestKernel extends Kernel
         $container->loadFromExtension('nowo_audit_kit', [
             'user_class' => KernelUser::class,
             'action_log' => $this->withActionLog ? ['entity_class' => KernelActionLog::class, 'flush_mode' => ActionLogRecorder::FLUSH_ISOLATED] : [],
-            'sealing'    => $this->sealing + [
+            // Unsigned chains are allowed by default here (kernel.debug is false); the production guard has its own tests.
+            'sealing' => ['signing' => (array) ($this->sealing['signing'] ?? []) + ['allow_unsigned' => true]] + $this->sealing + [
                 'enabled'           => true,
                 'settle_seconds'    => 0,
                 'lock_factory'      => 'test.seal_lock_factory',
@@ -141,6 +150,16 @@ final class SealTestKernel extends Kernel
         $container->setAlias('test.seal.bus', 'seal.bus')->setPublic(true);
         if ($this->withActionLog && ($this->sealing['enabled'] ?? true) === true) {
             $container->setAlias('test.seal_store', SealStore::class)->setPublic(true);
+            foreach ([
+                'sealer'      => DbalAuditSealer::class,
+                'verifier'    => DbalAuditChainVerifier::class,
+                'checkpoints' => DbalAuditCheckpointWriter::class,
+                'redactor'    => DbalAuditRedactor::class,
+                'reader'      => DbalAuditChainReader::class,
+                'anchor'      => DbalAuditChainAnchor::class,
+            ] as $name => $service) {
+                $container->setAlias('test.seal.dbal.' . $name, $service)->setPublic(true);
+            }
         }
 
         $container->register('clock', NativeClock::class);

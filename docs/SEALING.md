@@ -8,19 +8,29 @@ verification (also of an anchor) is an empty successful run, `checkpoint()` only
 redaction redacts nothing, `anchor()` returns an unsigned genesis anchor without storing it. Inject the ports without
 nullables or service locators. No table, command, Messenger handler or schema listener is registered then.
 
+`sealing.enabled` is read when the container is compiled; switch the chain at runtime with `sealing.active` (since
+2.4.0, see [Runtime switch](#runtime-switch)).
+
+**Nothing in the kit seals on its own:** no listener, subscriber or scheduler dispatches `SealAuditChainMessage`;
+sealing only happens when the host dispatches that message (e.g. from a Scheduler recurring message) or runs
+`nowo:audit-kit:seal` (e.g. from cron).
+
 ## Table of contents
 
 - [How it works](#how-it-works)
+- [Runtime switch](#runtime-switch)
 - [Threat model](#threat-model)
 - [Tables](#tables)
 - [Canonical form v1](#canonical-form-v1)
 - [Personal and plain fields](#personal-and-plain-fields)
 - [Sealing](#sealing)
 - [Verification](#verification)
+- [Messenger](#messenger)
 - [Checkpoints and pruning](#checkpoints-and-pruning)
 - [Erasure (redaction)](#erasure-redaction)
 - [Head anchors](#head-anchors)
 - [Signing key](#signing-key)
+  - [Production guard](#production-guard)
 - [Public API](#public-api)
 - [Concurrency and worker mode](#concurrency-and-worker-mode)
 
@@ -40,6 +50,70 @@ tamper-evident.
 
 Writers of the action log never wait for the chain: rows are sealed a little later. Editing, deleting or inserting a
 sealed row breaks the chain from that row on, and `nowo:audit-kit:verify` names the first broken `chain_seq`.
+
+## Runtime switch
+
+Since 2.4.0. `sealing.enabled` stays the compile-time switch (tables, services, commands and handlers registered) and
+must be a literal boolean: an env value there is a container error, because a compiled placeholder would always count
+as `true`. `sealing.active` (default `true`) is the runtime switch and accepts an env value:
+
+```yaml
+nowo_audit_kit:
+    sealing:
+        enabled: true
+        active: '%env(bool:AUDIT_SEAL_ACTIVE)%'
+
+parameters:
+    env(AUDIT_SEAL_ACTIVE): 'false'  # optional: your default when the variable is not set
+```
+
+`AUDIT_SEAL_ACTIVE` needs a default when it may be unset: without one, every service that injects a port (the purge
+command included) fails to build with `EnvNotFoundException`. Since 2.4.0 the bundle defines
+`env(AUDIT_SEAL_ACTIVE): 'true'` (the same default as `sealing.active`) unless your configuration defines that
+parameter, as above. A variable with another name needs its own `env(...)` parameter, or
+`'%env(default:my_param:bool:MY_VAR)%'`. A DB-backed env processor (house runtime settings) is read once per worker
+process, like any env value here.
+
+The ports resolve to `Nowo\AuditKitBundle\Seal\SwitchableAuditChain`, which asks the switch on **every call** (no
+static state; the env value is resolved by the container when the service is built, so a FrankenPHP worker picks a
+new value up when it restarts or its container is rebuilt). While `active` is false:
+
+| Call | While inactive |
+|------|----------------|
+| `seal()`, `nowo:audit-kit:seal`, `SealAuditChainMessage` | nothing sealed: `SealRunResult` with `sealed` 0 (`headSeq` 0, genesis hash) |
+| `verify()`, `verifyAnchor()`, `VerifyAuditChainMessage` | an empty successful run (`ok`, 0 rows); no event; logs the warning `audit.chain.inactive` |
+| `anchor()` | an unsigned genesis anchor, not stored, no event; logs the warning `audit.chain.inactive` |
+| `nowo:audit-kit:verify`, `verify --anchor=<file>`, `nowo:audit-kit:anchor` | print a warning ("Sealing is inactive … nothing was verified / anchored"), print no result or anchor, and **exit 3**; `--allow-inactive` keeps the warning and exits 0 (`anchor` then prints the genesis anchor) |
+| `checkpoint()` with a delete (also `nowo:audit-kit:action-log:purge`) | **unchanged**: under the seal lock, runs the host delete and records exactly the sealed rows it removed in a signed checkpoint entry; nothing written (`null`) when it removed no sealed row |
+| `checkpoint()` without a delete | nothing (returns `null`): an acknowledgement belongs to an active chain |
+| `redact()`, `redactInvolving()` | **unchanged**: under the seal lock, mark the sealed rows (salt dropped) and append the signed redaction entry; nothing written when no sealed row matches |
+| `AuditChainReaderInterface` | `enabled()` false; an empty chain (`head()` genesis, `unsealedCount()` 0, no seals, checkpoints or anchors) |
+
+**Redaction rule.** Erasure of personal data cannot wait for the chain to come back, and a sealed row whose personal
+fields were rewritten without a redaction entry would fail verification (`pii_digest_mismatch`), while its salt would
+keep the digest brute-forceable. So redaction never switches off: it only touches rows that are **already sealed**
+(rows not sealed yet need nothing, as when active: they are sealed later with their erased values) and writes its
+entry only when it marked at least one row. That entry is a normal, signed chain entry, so once the chain is active
+again verification passes for the redacted rows. The production guard applies to it as well, but only when it
+would append an entry: an erasure that marks no sealed row never throws (see [Production guard](#production-guard)).
+
+**Delete rule.** For the same reason a delete through `checkpoint()` (the purge command included) does not switch off
+either: it takes the seal lock and records exactly the sealed rows it removed, as when active, and writes nothing when
+it removed none (a chain that was never sealed costs nothing). So a web or worker fleet whose `active` differs from the
+cron's (a rolling deploy, a different env) cannot delete a sealed row behind the sealer's back. Redaction and
+deletes are therefore the calls that write to the chain while inactive.
+
+**Switching back on.** Rows written while inactive have no seal row yet. Then, in this order:
+
+1. `nowo:audit-kit:seal` (repeat until nothing is left): the rows written meanwhile are sealed in id order (they are
+   all above the highest sealed id, so the look-back window does not matter). Until then a full `verify` may report
+   them as `unsealed_row`.
+2. `nowo:audit-kit:verify --from=1`. Deletes and erasures made through the ports while inactive are already recorded,
+   so it passes. A `row_missing` now names a sealed row deleted **outside** the ports (by hand, by another tool, or by
+   someone with write access to the database): treat it as a break, not as a by-product of the inactive period, and
+   investigate it. Only when you know who removed each missing row and why, record them with a checkpoint without a
+   delete (see [Checkpoints and pruning](#checkpoints-and-pruning)); that checkpoint approves **every** sealed row
+   missing at that moment, so never run it as a routine step.
 
 ## Threat model
 
@@ -151,7 +225,9 @@ Actor and subject are personal because their columns are `ON DELETE SET NULL`: d
 ## Verification
 
 `nowo:audit-kit:verify [--from=<seq>] [--limit=<n>]` or `AuditChainVerifierInterface::verify()` (Messenger:
-`VerifyAuditChainMessage`). Exit code 1 and the first broken `chain_seq` on a break, 0 otherwise.
+`VerifyAuditChainMessage`). Exit code 1 and the first broken `chain_seq` on a break, 3 while the chain is inactive
+(`sealing.active` false: nothing was verified; `--allow-inactive` exits 0 with the warning), 2 for invalid options or an
+unreadable anchor file, 0 otherwise. Key monitoring on "exit 0", not on "exit not 1".
 
 By default it starts at the latest checkpoint entry (FR-033); `--from=1` (`verify(fromSeq: 1)`) walks the whole chain
 from genesis. **The nightly run must use `--from=1` / `verify(fromSeq: 1)`**: a default run does not look at rows
@@ -184,6 +260,37 @@ row whose checkpoint lies outside its range as `row_missing`.
 The result is a `VerificationResult` (`ok`, `checkedFrom`, `checkedTo`, `rowsChecked`, `headSeq`, `headHash`,
 `firstBroken {chainSeq, actionLogId, reason}`, `startedAt`, `finishedAt`, `toArray()`). Every run dispatches
 `AuditChainVerifiedEvent`; a break also dispatches `AuditChainBrokenEvent` (PSR-14 dispatcher).
+
+## Messenger
+
+Since 2.3 (policy documented in 2.4.0, REQ-MSG-001). With symfony/messenger installed the extension registers two
+handlers (tag `messenger.message_handler`; the classes also carry `#[AsMessageHandler]`):
+
+| Message | Handler | Returns |
+|---------|---------|---------|
+| `SealAuditChainMessage(?int $limit)` | `SealAuditChainHandler` → `AuditSealerInterface::seal()` | `SealRunResult` |
+| `VerifyAuditChainMessage(?int $fromSeq, ?int $limit)` | `VerifyAuditChainHandler` → `AuditChainVerifierInterface::verify()` | `VerificationResult` |
+
+- **Transport.** The kit routes nothing: both messages are handled **synchronously** unless you route them
+  (`framework.messenger.routing`). Routing them to an async transport is fine (e.g. a Scheduler recurring message every
+  minute for the sealer, nightly for `VerifyAuditChainMessage(fromSeq: 1)`); the handler's result is then only
+  available through the events (`AuditChainVerifiedEvent`, `AuditChainBrokenEvent`) and the logs.
+- **Serialization.** Both messages are `final readonly` with nullable integers only; the default PHP or Symfony
+  Serializer transport serializer handles them, no payload is personal data.
+- **Retries.** A transient failure (database, connection) is retried by the transport's retry strategy, which is safe:
+  - the sealer resumes where the chain stands (each batch is one transaction; a batch rolled back seals nothing, and a
+    busy seal lock returns `locked` at once, without an exception);
+  - verification only reads.
+
+  `SealNotReadyException` (misconfiguration: unsigned chain in production, a `sealing.active` value that is not a
+  boolean) implements Messenger's `UnrecoverableExceptionInterface`: it is **not** retried.
+- **Failure transport.** A message that exhausts its retries, or fails with `SealNotReadyException`, goes to the
+  transport's failure transport when one is configured (`framework.messenger.failure_transport`), otherwise it is
+  dropped after the retries. Messenger logs every handler failure (message class, exception) on its own channel; the
+  kit's handlers add no log of their own and never log message payloads. Fix the cause, then
+  `messenger:failed:retry`; the next scheduled message does the same work anyway.
+- **Idempotency.** Both handlers can run twice: a second seal run seals only what is still unsealed, a second
+  verification reports the same result (REQ-RUNTIME-003).
 
 ## Checkpoints and pruning
 
@@ -230,7 +337,8 @@ read before the rewrite would be committed after the redaction with the old valu
 ## Head anchors
 
 `AuditChainAnchorInterface::anchor(bool $force = false)` (command `nowo:audit-kit:anchor [--force]`, run it daily)
-always describes the **current** head: `{algo, headSeq, headHash, rowCount, checkpointCount, redactionCount, createdAt,
+(exit 3 and no anchor while the chain is inactive, see [Runtime switch](#runtime-switch)) always describes the
+**current** head: `{algo, headSeq, headHash, rowCount, checkpointCount, redactionCount, createdAt,
 signature, keyId, signatureAlgorithm}` (counts are the entries of each kind up to the head). It is stored, logged as
 `audit.chain.head` and dispatched as `AuditChainAnchoredEvent`. Without `--force` a stored anchor of today is returned
 instead only when it is not dated in the future, describes that same head and counts, and its signature verifies;
@@ -257,6 +365,31 @@ secret from `var_dump()` / debuggers (`__debugInfo()`).
 Rotating the key: entries and anchors signed with the old key no longer verify with the new one. Keep the old key
 available to your own provider's `verify()` (match on `keyId`), or verify history before rotating.
 
+### Production guard
+
+Since 2.4.0. With `signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false, the calls below throw
+`Nowo\AuditKitBundle\Seal\SealNotReadyException` (a `LogicException`; with symfony/messenger installed it also
+implements Messenger's `UnrecoverableExceptionInterface`, so a failed message is not retried; nothing written) with an
+explanation of how to configure a key:
+
+- while the chain is active, every call that writes or verifies chain entries, **before** it does anything: `seal()`,
+  `verify()`, `verifyAnchor()`, `anchor()` and `checkpoint()` (before the host delete runs);
+- `redact()` / `redactInvolving()`, active or not, **only when** the redaction would append an entry (at least one
+  sealed row to mark). The check runs inside the redaction transaction, so a refused redaction rolls its marks back.
+  An erasure that marks no sealed row (an empty seal table, rows not sealed yet) never throws;
+- `checkpoint()` with a delete while inactive, **before** the delete runs, only when the chain already has entries
+  (the delete could remove a sealed row). On an empty seal table the delete runs and nothing is written.
+
+The commands, the Messenger handlers and the purge command fail with it too. The reader never throws, and an inactive
+chain's no-op calls do not either. Switching the chain off (`sealing.active: false`) is **not** a way out: erasure and
+deletes stay guarded whenever they could write a chain entry. The ways out are a key, a `signing.service`, or `sealing.signing.allow_unsigned: true`, which keeps the 2.3.0
+behaviour (every verification run logs `audit.chain.unsigned`). With `kernel.debug` true (dev, test) nothing changes.
+
+The inputs of the guard (`signing`, `allow_unsigned`, `kernel.debug`) are fixed when the container is compiled, but
+the guard only fires on first use, which may be the nightly purge or seal run. Catch it at deploy time: run
+`bin/console nowo:audit-kit:verify --limit=1` in the deploy smoke test with the production env. It fails with
+`SealNotReadyException` when the guard would refuse, and exits 3 when the chain is inactive.
+
 ## Public API
 
 | Port (service id = interface) | Use |
@@ -270,7 +403,9 @@ available to your own provider's `verify()` (match on `keyId`), or verify histor
 | `AuditChainAnchorInterface::anchor(bool $force)` → `ChainAnchor` | daily anchor |
 | `AuditSealKeyProviderInterface` | host signing port (`keyId()`, `algorithm()`, `sign()`, `verify()`) |
 
-Commands: `nowo:audit-kit:seal`, `nowo:audit-kit:verify [--from] [--limit] [--anchor]`, `nowo:audit-kit:anchor`.
+Commands: `nowo:audit-kit:seal`, `nowo:audit-kit:verify [--from] [--limit] [--anchor] [--allow-inactive]`,
+`nowo:audit-kit:anchor [--force] [--allow-inactive]`. Exit codes: 0 success, 1 broken chain (verify), 2 invalid input
+(verify), 3 chain inactive (verify, anchor), 75 lock conflict (seal, purge).
 Messages: `SealAuditChainMessage`, `VerifyAuditChainMessage` (handlers registered when symfony/messenger is installed).
 Events: `AuditChainVerifiedEvent`, `AuditChainBrokenEvent`, `AuditChainAnchoredEvent`.
 
@@ -278,7 +413,7 @@ Events: `AuditChainVerifiedEvent`, `AuditChainBrokenEvent`, `AuditChainAnchoredE
 
 - **One lock key** (`sealing.lock_key`, default `nowo_audit_kit.seal.<table_prefix>`) from one factory
   (`sealing.lock_factory`, default `lock.factory`) is used by `seal()`, `checkpoint()`, `redact()` and
-  `redactInvolving()`. The sealer never waits for it; the other three wait up to `lock_wait_seconds`. Use a store shared
+  `redactInvolving()`, active or not (`checkpoint()` without a delete is a no-op while inactive). The sealer never waits for it; the other three wait up to `lock_wait_seconds`. Use a store shared
   by every server (e.g. Redis) in production; flock or an in-memory store is enough for tests. Size `lock_ttl` for
   your longest delete, or call the checkpoint keep-alive.
 - `chain_seq` is the primary key and `action_log_id` is unique, so two writers that do not share a lock store cannot
@@ -289,4 +424,5 @@ Events: `AuditChainVerifiedEvent`, `AuditChainBrokenEvent`, `AuditChainAnchoredE
   `lock_wait_seconds`; retry it.
 - The services never clear, close or reset an entity manager; they use the DBAL connection of the action log's entity
   manager. Run inside a host transaction, their writes commit with it.
-- No request state is kept in the services (FrankenPHP worker mode without kernel reset).
+- No request state is kept in the services (FrankenPHP worker mode without kernel reset). The runtime switch is
+  evaluated on every call from the injected value; nothing is cached in static state.

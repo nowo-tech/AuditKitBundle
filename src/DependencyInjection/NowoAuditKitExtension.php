@@ -51,10 +51,12 @@ use Nowo\AuditKitBundle\Seal\Messenger\SealAuditChainMessage;
 use Nowo\AuditKitBundle\Seal\Messenger\VerifyAuditChainHandler;
 use Nowo\AuditKitBundle\Seal\Messenger\VerifyAuditChainMessage;
 use Nowo\AuditKitBundle\Seal\NullAuditChain;
+use Nowo\AuditKitBundle\Seal\SealActivation;
 use Nowo\AuditKitBundle\Seal\SealFieldMap;
 use Nowo\AuditKitBundle\Seal\SealSchema;
 use Nowo\AuditKitBundle\Seal\Signing\Ed25519SealKeyProvider;
 use Nowo\AuditKitBundle\Seal\Signing\HmacSealKeyProvider;
+use Nowo\AuditKitBundle\Seal\SwitchableAuditChain;
 use Nowo\AuditKitBundle\Timeline\TimelineMerger;
 use Nowo\AuditKitBundle\Timeline\TimelineSourceInterface;
 use Nowo\CorrelationContract\CorrelationIdProviderInterface;
@@ -73,10 +75,14 @@ use Symfony\Component\Mailer\Event\MessageEvent;
 use Symfony\Component\Messenger\Middleware\MiddlewareInterface;
 use Symfony\Component\Security\Core\User\UserInterface;
 
+use function array_diff_key;
 use function array_keys;
+use function array_map;
+use function array_values;
 use function class_exists;
 use function interface_exists;
 use function is_array;
+use function is_bool;
 use function is_string;
 use function ltrim;
 use function sprintf;
@@ -105,6 +111,9 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
     /** Since 2.2: Messenger middleware interface (the middleware is registered only when it exists). */
     public const MESSENGER_MIDDLEWARE_INTERFACE = MiddlewareInterface::class;
 
+    /** Since 2.4.0: default of the documented runtime-switch variable (`%env(bool:AUDIT_SEAL_ACTIVE)%`). */
+    public const SEAL_ACTIVE_ENV_DEFAULT = 'env(AUDIT_SEAL_ACTIVE)';
+
     /** Since 2.3: Symfony Lock factory (sealing needs it). */
     public const LOCK_FACTORY_CLASS = LockFactory::class;
 
@@ -115,7 +124,10 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
             return;
         }
 
-        $config = $this->processConfiguration(new Configuration(), $container->getExtensionConfig(Configuration::ALIAS));
+        // Since 2.4.0: the sealing node is left out here. Env values ("%env(bool:...)%") are not placeholders yet while
+        // extensions prepend, so a boolean node would reject them; load() validates sealing with placeholders resolved.
+        $configs = array_map(static fn (array $config): array => array_diff_key($config, ['sealing' => true]), $container->getExtensionConfig(Configuration::ALIAS));
+        $config  = $this->processConfiguration(new Configuration(), $configs);
         $this->prependActionLogMapping($config['action_log'], $container);
 
         $userClass = $config['profiles'][$this->resolveDefaultProfileName($config)]['user_class'] ?? null;
@@ -384,12 +396,17 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
 
     /**
      * Since 2.3: the hash chain. Every port is always resolvable: {@see NullAuditChain} while `sealing.enabled` is off,
-     * the DBAL services when it is on (which needs the action log and symfony/lock).
+     * {@see SwitchableAuditChain} over the DBAL services when it is on (which needs the action log and symfony/lock);
+     * since 2.4.0 that one follows the runtime switch `sealing.active`.
      *
-     * @param array{enabled: bool, table_prefix: string, batch_size: int, settle_seconds: int, lookback_ids: int, start_after_id: ?int, unsealed_grace_seconds: int, verify_batch_size: int, lock_factory: string, lock_key: ?string, lock_ttl: int, lock_wait_seconds: int, fields: array{plain: list<string>, keys: list<string>, personal: list<string>}, signing: array{algorithm: string, key: ?string, key_id: string, service: ?string}} $config
+     * @param array{enabled: bool|string, active: bool|string, table_prefix: string, batch_size: int, settle_seconds: int, lookback_ids: int, start_after_id: ?int, unsealed_grace_seconds: int, verify_batch_size: int, lock_factory: string, lock_key: ?string, lock_ttl: int, lock_wait_seconds: int, fields: array{plain: list<string>, keys: list<string>, personal: list<string>}, signing: array{algorithm: string, key: ?string, key_id: string, service: ?string, allow_unsigned: bool}} $config
      */
     private function loadSealing(array $config, ContainerBuilder $container): void
     {
+        if (!is_bool($config['enabled'])) {
+            throw new InvalidArgumentException('"nowo_audit_kit.sealing.enabled" is read when the container is compiled, so it cannot come from an env var (an env placeholder would always count as true). Set it to a literal true / false and switch the chain at runtime with "nowo_audit_kit.sealing.active: \'%env(bool:AUDIT_SEAL_ACTIVE)%\'".');
+        }
+
         $container->setParameter('nowo_audit_kit.sealing.enabled', $config['enabled']);
         $container->register(NullAuditChain::class, NullAuditChain::class);
         $ports = [
@@ -445,23 +462,40 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
             ->setArguments([$store, $lock, $config['batch_size'], $config['settle_seconds'], $config['lookback_ids'], $config['start_after_id'], $config['unsealed_grace_seconds']]);
         $container->register(DbalAuditChainVerifier::class, DbalAuditChainVerifier::class)
             ->setArguments([$store, $config['verify_batch_size'], $dispatcher, $logger, $keys, $config['settle_seconds'], $config['lookback_ids'], $config['start_after_id'], $config['unsealed_grace_seconds']]);
-        $container->register(DbalAuditCheckpointWriter::class, DbalAuditCheckpointWriter::class)->setArguments([$store, $lock, $keys]);
-        $container->register(DbalAuditRedactor::class, DbalAuditRedactor::class)->setArguments([$store, $lock, $keys]);
+        $container->register(DbalAuditCheckpointWriter::class, DbalAuditCheckpointWriter::class)->setArguments([$store, $lock, $keys, new Reference(SealActivation::class)]);
+        $container->register(DbalAuditRedactor::class, DbalAuditRedactor::class)->setArguments([$store, $lock, $keys, new Reference(SealActivation::class)]);
         $container->register(DbalAuditChainReader::class, DbalAuditChainReader::class)->setArguments([$store, $config['start_after_id']]);
         $container->register(DbalAuditChainAnchor::class, DbalAuditChainAnchor::class)
             ->setArguments([$store, $keys, $dispatcher, $logger]);
-        foreach ($ports as $port => $service) {
-            $container->setAlias($port, $service);
+        // ZES-AK-I1: the documented variable gets a default ("true", like `sealing.active`), so an unset
+        // AUDIT_SEAL_ACTIVE does not break every service that injects a port; a host parameter wins.
+        if (!$container->hasParameter(self::SEAL_ACTIVE_ENV_DEFAULT)) {
+            $container->setParameter(self::SEAL_ACTIVE_ENV_DEFAULT, 'true');
+        }
+        $container->register(SealActivation::class, SealActivation::class)->setArguments([
+            $config['active'],
+            $keys instanceof Reference,
+            $container->hasParameter('kernel.debug') ? '%kernel.debug%' : false,
+            $config['signing']['allow_unsigned'],
+        ]);
+        $container->register(SwitchableAuditChain::class, SwitchableAuditChain::class)->setArguments([
+            new Reference(SealActivation::class),
+            ...array_map(static fn (string $service): Reference => new Reference($service), array_values($ports)),
+            $logger,
+        ]);
+        foreach (array_keys($ports) as $port) {
+            $container->setAlias($port, SwitchableAuditChain::class);
         }
 
+        $reader   = new Reference(AuditChainReaderInterface::class);
         $commands = [
-            SealAuditChainCommand::class   => [SealAuditChainCommand::NAME, AuditSealerInterface::class],
-            VerifyAuditChainCommand::class => [VerifyAuditChainCommand::NAME, AuditChainVerifierInterface::class],
-            AnchorAuditChainCommand::class => [AnchorAuditChainCommand::NAME, AuditChainAnchorInterface::class],
+            SealAuditChainCommand::class   => [SealAuditChainCommand::NAME, [new Reference(AuditSealerInterface::class)]],
+            VerifyAuditChainCommand::class => [VerifyAuditChainCommand::NAME, [new Reference(AuditChainVerifierInterface::class), $reader]],
+            AnchorAuditChainCommand::class => [AnchorAuditChainCommand::NAME, [new Reference(AuditChainAnchorInterface::class), $reader]],
         ];
-        foreach ($commands as $class => [$name, $port]) {
+        foreach ($commands as $class => [$name, $arguments]) {
             $container->register($class, $class)
-                ->setArguments([new Reference($port)])
+                ->setArguments($arguments)
                 ->addTag('console.command', ['command' => $name]);
         }
 
@@ -490,7 +524,7 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
     }
 
     /**
-     * @param array{algorithm: string, key: ?string, key_id: string, service: ?string} $signing
+     * @param array{algorithm: string, key: ?string, key_id: string, service: ?string, allow_unsigned: bool} $signing
      */
     private function sealKeyProvider(array $signing, ContainerBuilder $container): ?Reference
     {

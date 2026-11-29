@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.4.0](#to-240)
 - [To 2.3.0](#to-230)
 - [To 2.2.0](#to-220)
 - [To 2.1.0](#to-210)
@@ -65,6 +66,58 @@
   - [1.0.0](#100)
 
 ## Unreleased
+
+## To 2.4.0
+
+> **Behaviour change — production guard.** With `sealing.enabled: true`, `sealing.signing.algorithm: none` (no
+> `signing.service`) and `kernel.debug` false, the chain now **throws** `SealNotReadyException` on the first call
+> that writes or verifies chain entries (seal, verify, anchor, checkpoint/purge, redaction) instead of only logging
+> `audit.chain.unsigned`. Configure a signing key, or set `sealing.signing.allow_unsigned: true` to keep the 2.3
+> behaviour, **before** you deploy 2.4.0. Dev and test (`kernel.debug` true) are not affected.
+
+From **2.3.x**:
+
+```bash
+composer update nowo-tech/audit-kit-bundle
+```
+
+Nothing changes while `sealing.enabled` is `false`. With sealing on:
+
+1. **Production guard.** With `sealing.signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false,
+   `seal()`, `verify()`, `verifyAnchor()`, `anchor()`, `checkpoint()` (before your delete runs), and `redact()` /
+   `redactInvolving()` when they would write a redaction entry — and the commands, Messenger handlers and purge
+   command that call them — now throw `Nowo\AuditKitBundle\Seal\SealNotReadyException`. Switching the chain off with
+   `sealing.active: false` does not lift the guard for erasure. Configure a key (recommended):
+
+   ```yaml
+   nowo_audit_kit:
+       sealing:
+           signing:
+               algorithm: hmac-sha256        # or ed25519
+               key: '%env(AUDIT_SEAL_KEY)%'
+   ```
+
+   or keep the 2.3.0 behaviour (warning only) with `sealing.signing.allow_unsigned: true`. The read side
+   (`AuditChainReaderInterface`) never throws.
+2. **Switch the chain with an env var through `active`, not `enabled`.** `sealing.enabled` is compiled into the
+   container; an env value there is now a container error. Keep `enabled: true` (tables, services and commands stay
+   registered) and use:
+
+   ```yaml
+   nowo_audit_kit:
+       sealing:
+           enabled: true
+           active: '%env(bool:AUDIT_SEAL_ACTIVE)%'
+   ```
+
+   The bundle defines `env(AUDIT_SEAL_ACTIVE): 'true'` unless you define that parameter, so an unset variable keeps
+   the chain active. Define it yourself (e.g. `'false'`) for another default.
+
+   Read [SEALING.md](SEALING.md#runtime-switch) for what happens while inactive and what to run when you switch it back
+   on (seal, then `verify --from=1`). Deletes through `checkpoint()` (the purge command included) and erasure keep
+   writing their signed entries while inactive, so no acknowledging checkpoint is needed afterwards.
+3. The ports resolve to `Nowo\AuditKitBundle\Seal\SwitchableAuditChain`; inject the interfaces, not the `Dbal*`
+   classes.
 
 ## To 2.3.0
 

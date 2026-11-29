@@ -212,7 +212,8 @@ delete), so you can inject them without nullables. No table, command or handler 
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `sealing.enabled` | bool | `false` | Register the DBAL chain services, the commands `nowo:audit-kit:seal` / `verify` / `anchor`, the Messenger handlers and the schema listener. Needs `action_log.entity_class` and symfony/lock. |
+| `sealing.enabled` | bool | `false` | Compile-time switch: register the DBAL chain services, the commands `nowo:audit-kit:seal` / `verify` / `anchor`, the Messenger handlers and the schema listener. Needs `action_log.entity_class` and symfony/lock. Must be a literal boolean: an env value (`%env(bool:...)%`) is a container error since 2.4.0 — use `active`. |
+| `sealing.active` | bool (env) | `true` | Since 2.4.0: runtime switch while `enabled` is on; accepts `'%env(bool:AUDIT_SEAL_ACTIVE)%'` (the bundle defines `env(AUDIT_SEAL_ACTIVE): 'true'` unless you define that parameter; another variable name needs its own default, or every port fails to build while it is unset). While false nothing is sealed, verified or anchored (the `verify` / `anchor` commands warn and exit 3, the ports log `audit.chain.inactive`), `enabled()` is false, and deletes through `checkpoint()` (also the purge) and `redact()` / `redactInvolving()` still take the seal lock and record the sealed rows they remove or mark (nothing written when there are none). See [SEALING.md](SEALING.md#runtime-switch). |
 | `sealing.table_prefix` | string | `nowo_audit_` | Prefix of `<prefix>seal`, `<prefix>checkpoint`, `<prefix>anchor` (lowercase letters, digits, `_`). |
 | `sealing.batch_size` | int | `500` | Rows sealed per transaction (1–5000). |
 | `sealing.settle_seconds` | int | `2` | Rows younger than this (`created_at`) wait for the next run. |
@@ -232,6 +233,9 @@ delete), so you can inject them without nullables. No table, command or handler 
 | `sealing.signing.key` | string\|null | `null` | HMAC secret (≥ 32 bytes) or base64 Ed25519 secret key (public half must match its seed) / seed. Use a secret (`%env(...)%`). |
 | `sealing.signing.key_id` | string | `default` | Stored with each anchor. |
 | `sealing.signing.service` | service id\|null | `null` | Your `AuditSealKeyProviderInterface` (overrides algorithm / key). |
+| `sealing.signing.allow_unsigned` | bool | `false` | Since 2.4.0: with algorithm `none` (no `service`) and `kernel.debug` false, every active call that writes or verifies chain entries throws `SealNotReadyException`, and erasure and deletes do too (active or not) when they would write a chain entry. `true` keeps the warning-only behaviour of 2.3.0. Dev / test (`kernel.debug` true) are not affected. |
+
+Messenger (`SealAuditChainMessage`, `VerifyAuditChainMessage`): handled synchronously unless you route them; transient failures follow the transport's retry strategy, `SealNotReadyException` is not retried, failed messages go to the failure transport. See [SEALING.md](SEALING.md#messenger).
 
 ```yaml
 nowo_audit_kit:
@@ -239,6 +243,7 @@ nowo_audit_kit:
         entity_class: App\Entity\UserAction
     sealing:
         enabled: true
+        active: '%env(bool:AUDIT_SEAL_ACTIVE)%'
         lock_factory: app.shared_lock_factory
         fields:
             plain: [action, scope, projectUuid, correlationId, causedBy, createdAt]

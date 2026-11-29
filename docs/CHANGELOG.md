@@ -59,6 +59,31 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `nowo_audit_kit.sealing.active` (default `true`, env-capable: `'%env(bool:AUDIT_SEAL_ACTIVE)%'`): runtime switch of the hash chain while `sealing.enabled` (compile time) is on. While inactive nothing is sealed, verified or anchored (no-op results), `AuditChainReaderInterface::enabled()` is `false` and the reader answers an empty chain; deletes through `checkpoint()` (also `nowo:audit-kit:action-log:purge`) and `redact()` / `redactInvolving()` keep working under the seal lock and record the sealed rows they remove or mark, so the chain verifies once active again. The bundle defines `env(AUDIT_SEAL_ACTIVE): 'true'` unless the host defines that parameter. See [SEALING.md](SEALING.md#runtime-switch).
+- `nowo_audit_kit.sealing.signing.allow_unsigned` (default `false`): production guard. With `signing.algorithm: none` (and no `signing.service`) and `kernel.debug` false, every active call that writes or verifies chain entries throws `Nowo\AuditKitBundle\Seal\SealNotReadyException` with an explanation, and so do erasure and deletes (active or not) when they would write a chain entry; `true` keeps the 2.3 behaviour (warning `audit.chain.unsigned` only). Dev and test (`kernel.debug` true) are unchanged. **Behaviour change** for production hosts with an unsigned chain: see [UPGRADING](UPGRADING.md#to-240).
+- `nowo:audit-kit:verify` (also `--anchor`) and `nowo:audit-kit:anchor` exit **3** with a warning while the chain is inactive, and print no result or anchor; `--allow-inactive` keeps exit 0. The ports log the warning `audit.chain.inactive` on inactive verify, anchor-verify and anchor calls.
+- SEALING.md "Messenger": transport, retry, failure-transport and idempotency policy of `SealAuditChainMessage` / `VerifyAuditChainMessage` (REQ-MSG-001); both handlers carry `#[AsMessageHandler]`. `SealNotReadyException` implements Messenger's `UnrecoverableExceptionInterface` (when symfony/messenger is installed), so a misconfigured chain is not retried.
+- SEALING.md "Production guard": a deploy smoke step (`nowo:audit-kit:verify --limit=1`) to catch the guard at deploy time.
+- Baseline spec: `FR-SEAL-001..012`; the code inventory maps all 147 production files (REQ-SPECKIT-001/003).
+
+### Fixed
+
+- Pre-tag audit ZES (no GHSA: every item is new in 2.4.0):
+  - ZES-AK-M1: the production guard refused `redact()` / `redactInvolving()` while the chain was inactive, even with an empty seal table, and its message recommended `sealing.active: false`. Redaction is now guarded only when it would append a redaction entry (a refused one rolls its marks back), and the message no longer offers the runtime switch as a way out.
+  - ZES-AK-L1: `verify`, `verify --anchor` and `anchor` reported success while the chain was inactive (exit 0, any anchor matched). They now warn and exit 3.
+  - ZES-AK-L2: a delete through `checkpoint()` (and the purge) while inactive ran without the seal lock and wrote no entry, and the documented repair approved every missing row. It now records the sealed rows it removes, under the lock, like redaction; the production guard runs before the delete only when the chain has entries. A fleet with mixed `active` values (web inactive, cron active) keeps a verifiable chain.
+  - ZES-AK-L3: `SealNotReadyException` was retried by Messenger before reaching the failure transport.
+  - ZES-AK-I1: with `active: '%env(bool:AUDIT_SEAL_ACTIVE)%'` and the variable unset, every service injecting a chain port failed to build.
+- `sealing.enabled` from an env var (`'%env(bool:...)%'`) is now a clear container error pointing to `sealing.active`: it is read when the container is compiled, so an env placeholder could never switch the chain off.
+
+### Changed
+
+- With `sealing.enabled: true` the chain ports resolve to `Nowo\AuditKitBundle\Seal\SwitchableAuditChain` (over the DBAL services) instead of the DBAL services directly.
+- SEALING.md states that nothing in the kit seals on its own: sealing only happens when the host dispatches `SealAuditChainMessage` or runs `nowo:audit-kit:seal`.
+- Dev dependencies: phpstan/phpstan-phpunit 2.1.5, phpstan/phpstan-symfony 2.1.3. Demo lock: patch and minor updates within Symfony 8.1 (UiKit 2.79, doctrine/orm 3.8, doctrine/doctrine-bundle 3.4, twig 3.31.1); Symfony 8.2 is left for a later release.
+
 ## [2.3.0] - 2026-11-29
 
 ### Added

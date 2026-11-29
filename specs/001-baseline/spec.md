@@ -138,6 +138,21 @@ Independent of AuthKitBundle and UserKitBundle; only requires a resolvable `user
 
 - **FR-READ-001** (2.1, REQ-ARCH-001 / DDD-host B7): `ActionLogReaderInterface` (default `ActionLogReader`) lists, counts and pages newest-first action log rows as immutable `ActionLogView` snapshots with keyset `ActionLogCursor` / `ActionLogPage`, without host DQL over the log entity.
 
+### Hash chain (2.3–2.4, `nowo_audit_kit.sealing`, docs/SEALING.md)
+
+- **FR-SEAL-001** (2.3): six ports (`AuditSealerInterface`, `AuditChainVerifierInterface`, `AuditCheckpointWriterInterface`, `AuditRedactorInterface`, `AuditChainReaderInterface`, `AuditChainAnchorInterface`) are always registered; `NullAuditChain` answers while `sealing.enabled` (compile time, a literal boolean) is off.
+- **FR-SEAL-002** (2.3): the sealer appends one entry per action log row, in id order under the seal lock, with canonical form v1 (`CanonicalForm`, `SealAlgorithm`), plain / keys / personal fields (`SealFieldMap`) and a salted `pii_digest`.
+- **FR-SEAL-003** (2.3): verification walks the chain in keyset batches and names the first broken `chain_seq` with a `BreakReason`; it dispatches `AuditChainVerifiedEvent` / `AuditChainBrokenEvent`.
+- **FR-SEAL-004** (2.3): `checkpoint()` runs the host delete under the seal lock and records exactly the sealed rows it removed in a signed checkpoint entry (2.4.0: also while inactive).
+- **FR-SEAL-005** (2.3): redaction drops the salt of sealed rows and appends a signed redaction entry naming them; never switched off.
+- **FR-SEAL-006** (2.3): head anchors (`ChainAnchor`, signed, stored, `AuditChainAnchoredEvent`) and `verifyAnchor()`.
+- **FR-SEAL-007** (2.3): signing through `AuditSealKeyProviderInterface` (HMAC-SHA-256, Ed25519 or a host service).
+- **FR-SEAL-008** (2.3): the seal and anchor tables (`SealSchema`) are added to the generated schema (`SealSchemaListener`).
+- **FR-SEAL-009** (2.3, REQ-RUNTIME-003): one lock key; `SealLockedException` maps to `CONFLICT_001` / `CONFLICT_002`; `chain_seq` primary key and unique `action_log_id`.
+- **FR-SEAL-010** (2.4): runtime switch `sealing.active` (env-capable, `SealActivation`, `SwitchableAuditChain`, evaluated per call) and the production guard for unsigned chains (`SealNotReadyException`), which refuses erasure and deletes only when they would write a chain entry.
+- **FR-SEAL-011** (2.3–2.4): commands `nowo:audit-kit:seal`, `verify` (exit 1 broken, 3 inactive) and `anchor` (exit 3 inactive); Messenger messages and handlers (sync by default; `SealNotReadyException` is unrecoverable).
+- **FR-SEAL-012** (2.3): the reader (`head()`, `unsealedCount()`, `sealOf()`, checkpoints, anchors, `enabled()`).
+
 ### Documentation
 
 - **FR-DOC-001**: Migration examples for adding audit columns to existing entities.
@@ -147,7 +162,7 @@ Independent of AuthKitBundle and UserKitBundle; only requires a resolvable `user
 
 ## Success Criteria
 
-- **SC-001**: All production files listed in `code-inventory.md` implemented and mapped (**75/75** units under `src/` as of 2026-11-22; `find src -type f ! -name '*.test.*' | wc -l`).
+- **SC-001**: All production files listed in `code-inventory.md` implemented and mapped (**147/147** units under `src/` as of 2026-11-29, 2.4.0; `find src -type f ! -name '*.test.*' | wc -l`).
 - **SC-002**: Persist with authenticated user sets all four fields (functional test).
 - **SC-003**: Update changes only `updatedAt` / `updatedBy` (functional test).
 - **SC-004**: CLI persist leaves blame null, sets timestamps (functional test).
@@ -161,7 +176,7 @@ Independent of AuthKitBundle and UserKitBundle; only requires a resolvable `user
 
 - User enable/disable or login blocking (UserKitBundle).
 - Login, registration, password reset (AuthKitBundle).
-- Full audit log table / revision history (who changed what field).
+- Field-level revision history of entities (the action log and the hash chain record actions, not entity revisions).
 - Envers or third-party versioning integration in v1.
 - Automatic auditing of **all** entities without opt-in (must be explicit per entity).
 - Soft-delete (`deletedAt`) — candidate for v2 or separate spec.
