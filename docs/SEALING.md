@@ -64,8 +64,15 @@ nowo_audit_kit:
         active: '%env(bool:AUDIT_SEAL_ACTIVE)%'
 
 parameters:
-    env(AUDIT_SEAL_ACTIVE): 'true'   # default when the variable is not set
+    env(AUDIT_SEAL_ACTIVE): 'false'  # optional: your default when the variable is not set
 ```
+
+`AUDIT_SEAL_ACTIVE` needs a default when it may be unset: without one, every service that injects a port (the purge
+command included) fails to build with `EnvNotFoundException`. Since 2.4.0 the bundle defines
+`env(AUDIT_SEAL_ACTIVE): 'true'` (the same default as `sealing.active`) unless your configuration defines that
+parameter, as above. A variable with another name needs its own `env(...)` parameter, or
+`'%env(default:my_param:bool:MY_VAR)%'`. A DB-backed env processor (house runtime settings) is read once per worker
+process, like any env value here.
 
 The ports resolve to `Nowo\AuditKitBundle\Seal\SwitchableAuditChain`, which asks the switch on **every call** (no
 static state; the env value is resolved by the container when the service is built, so a FrankenPHP worker picks a

@@ -111,6 +111,9 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
     /** Since 2.2: Messenger middleware interface (the middleware is registered only when it exists). */
     public const MESSENGER_MIDDLEWARE_INTERFACE = MiddlewareInterface::class;
 
+    /** Since 2.4.0: default of the documented runtime-switch variable (`%env(bool:AUDIT_SEAL_ACTIVE)%`). */
+    public const SEAL_ACTIVE_ENV_DEFAULT = 'env(AUDIT_SEAL_ACTIVE)';
+
     /** Since 2.3: Symfony Lock factory (sealing needs it). */
     public const LOCK_FACTORY_CLASS = LockFactory::class;
 
@@ -464,6 +467,11 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
         $container->register(DbalAuditChainReader::class, DbalAuditChainReader::class)->setArguments([$store, $config['start_after_id']]);
         $container->register(DbalAuditChainAnchor::class, DbalAuditChainAnchor::class)
             ->setArguments([$store, $keys, $dispatcher, $logger]);
+        // ZES-AK-I1: the documented variable gets a default ("true", like `sealing.active`), so an unset
+        // AUDIT_SEAL_ACTIVE does not break every service that injects a port; a host parameter wins.
+        if (!$container->hasParameter(self::SEAL_ACTIVE_ENV_DEFAULT)) {
+            $container->setParameter(self::SEAL_ACTIVE_ENV_DEFAULT, 'true');
+        }
         $container->register(SealActivation::class, SealActivation::class)->setArguments([
             $config['active'],
             $keys instanceof Reference,

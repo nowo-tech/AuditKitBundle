@@ -110,6 +110,9 @@ Nothing changes while `sealing.enabled` is `false`. With sealing on:
            active: '%env(bool:AUDIT_SEAL_ACTIVE)%'
    ```
 
+   The bundle defines `env(AUDIT_SEAL_ACTIVE): 'true'` unless you define that parameter, so an unset variable keeps
+   the chain active. Define it yourself (e.g. `'false'`) for another default.
+
    Read [SEALING.md](SEALING.md#runtime-switch) for what happens while inactive and what to run when you switch it back
    on (seal, then `verify --from=1`). Deletes through `checkpoint()` (the purge command included) and erasure keep
    writing their signed entries while inactive, so no acknowledging checkpoint is needed afterwards.

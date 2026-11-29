@@ -8,6 +8,7 @@ use ArrayObject;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use Nowo\AuditKitBundle\ActionLog\Command\PurgeActionLogCommand;
+use Nowo\AuditKitBundle\DependencyInjection\NowoAuditKitExtension;
 use Nowo\AuditKitBundle\Seal\AuditChainAnchorInterface;
 use Nowo\AuditKitBundle\Seal\AuditChainReaderInterface;
 use Nowo\AuditKitBundle\Seal\AuditChainVerifierInterface;
@@ -30,6 +31,7 @@ use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Stamp\HandledStamp;
 
 use function file_put_contents;
+use function getenv;
 use function json_decode;
 use function json_encode;
 use function str_repeat;
@@ -45,7 +47,7 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
 
     protected function tearDown(): void
     {
-        unset($_SERVER[self::ENV]);
+        unset($_SERVER[self::ENV], $_SERVER['AUDIT_SEAL_ACTIVE'], $_ENV['AUDIT_SEAL_ACTIVE']);
         parent::tearDown();
     }
 
@@ -146,6 +148,21 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         $printed = json_decode($anchor->getDisplay(), true);
         self::assertIsArray($printed);
         self::assertSame(1, $printed['headSeq'] ?? null);
+    }
+
+    /** ZES-AK-I1: the documented variable has a default ("true"), so leaving it unset does not break the ports. */
+    public function testTheDocumentedVariableDefaultsToActive(): void
+    {
+        unset($_SERVER['AUDIT_SEAL_ACTIVE'], $_ENV['AUDIT_SEAL_ACTIVE']);
+        self::assertFalse(getenv('AUDIT_SEAL_ACTIVE'));
+        $this->boot(['active' => '%env(bool:AUDIT_SEAL_ACTIVE)%']);
+        self::assertTrue($this->reader()->enabled());
+        self::assertSame('true', $this->kernel->getContainer()->getParameter(NowoAuditKitExtension::SEAL_ACTIVE_ENV_DEFAULT));
+        $this->kernel->shutdown();
+
+        $_SERVER['AUDIT_SEAL_ACTIVE'] = 'false';
+        $this->boot(['active' => '%env(bool:AUDIT_SEAL_ACTIVE)%']);
+        self::assertFalse($this->reader()->enabled());
     }
 
     public function testActiveFromAnEnvVar(): void
