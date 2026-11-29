@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use Monolog\LogRecord;
 use Nowo\AuditKitBundle\ActionLog\AbstractActionLog;
 use Nowo\AuditKitBundle\ActionLog\AbstractIdActionLog;
+use Nowo\AuditKitBundle\ActionLog\Command\PurgeActionLogCommand;
 use Nowo\AuditKitBundle\Blame\BlameIdResolverInterface;
 use Nowo\AuditKitBundle\Blame\BlameValueResolverInterface;
 use Nowo\AuditKitBundle\Blame\UserIdBlameValueResolver;
@@ -26,10 +27,39 @@ use Nowo\AuditKitBundle\Doctrine\AuditableDoctrineListener;
 use Nowo\AuditKitBundle\Doctrine\AuditableEntityListener;
 use Nowo\AuditKitBundle\Model\AuditUserInterface;
 use Nowo\AuditKitBundle\Profile\ProfileRegistry;
+use Nowo\AuditKitBundle\Seal\AuditChainAnchorInterface;
+use Nowo\AuditKitBundle\Seal\AuditChainReaderInterface;
+use Nowo\AuditKitBundle\Seal\AuditChainVerifierInterface;
+use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
+use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
+use Nowo\AuditKitBundle\Seal\AuditSealerInterface;
+use Nowo\AuditKitBundle\Seal\AuditSealKeyProviderInterface;
+use Nowo\AuditKitBundle\Seal\Command\AnchorAuditChainCommand;
+use Nowo\AuditKitBundle\Seal\Command\SealAuditChainCommand;
+use Nowo\AuditKitBundle\Seal\Command\VerifyAuditChainCommand;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditChainAnchor;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditChainReader;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditChainVerifier;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditCheckpointWriter;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditRedactor;
+use Nowo\AuditKitBundle\Seal\Dbal\DbalAuditSealer;
+use Nowo\AuditKitBundle\Seal\Dbal\SealLock;
+use Nowo\AuditKitBundle\Seal\Dbal\SealSchemaListener;
+use Nowo\AuditKitBundle\Seal\Dbal\SealStore;
+use Nowo\AuditKitBundle\Seal\Messenger\SealAuditChainHandler;
+use Nowo\AuditKitBundle\Seal\Messenger\SealAuditChainMessage;
+use Nowo\AuditKitBundle\Seal\Messenger\VerifyAuditChainHandler;
+use Nowo\AuditKitBundle\Seal\Messenger\VerifyAuditChainMessage;
+use Nowo\AuditKitBundle\Seal\NullAuditChain;
+use Nowo\AuditKitBundle\Seal\SealFieldMap;
+use Nowo\AuditKitBundle\Seal\SealSchema;
+use Nowo\AuditKitBundle\Seal\Signing\Ed25519SealKeyProvider;
+use Nowo\AuditKitBundle\Seal\Signing\HmacSealKeyProvider;
 use Nowo\AuditKitBundle\Timeline\TimelineMerger;
 use Nowo\AuditKitBundle\Timeline\TimelineSourceInterface;
 use Nowo\CorrelationContract\CorrelationIdProviderInterface;
 use Nowo\CorrelationContract\NullCorrelationIdProvider;
+use Psr\Clock\ClockInterface;
 use Symfony\Component\Config\FileLocator;
 use Symfony\Component\DependencyInjection\Argument\TaggedIteratorArgument;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -38,6 +68,7 @@ use Symfony\Component\DependencyInjection\Extension\Extension;
 use Symfony\Component\DependencyInjection\Extension\PrependExtensionInterface;
 use Symfony\Component\DependencyInjection\Loader\YamlFileLoader;
 use Symfony\Component\DependencyInjection\Reference;
+use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Mailer\Event\MessageEvent;
 use Symfony\Component\Messenger\Middleware\MiddlewareInterface;
 use Symfony\Component\Security\Core\User\UserInterface;
@@ -73,6 +104,9 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
 
     /** Since 2.2: Messenger middleware interface (the middleware is registered only when it exists). */
     public const MESSENGER_MIDDLEWARE_INTERFACE = MiddlewareInterface::class;
+
+    /** Since 2.3: Symfony Lock factory (sealing needs it). */
+    public const LOCK_FACTORY_CLASS = LockFactory::class;
 
     /** Maps {@see AuditUserInterface} (BlameableTrait association target) to the default profile user class. */
     public function prepend(ContainerBuilder $container): void
@@ -167,6 +201,7 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
         $this->loadChanges($config['action_log']['changes'], $container);
         $this->loadCorrelation($config['correlation'], $container);
         $this->loadTimeline($container);
+        $this->loadSealing($config['sealing'], $container);
 
         $registry = new ProfileRegistry($profiles, $defaultProfileName);
 
@@ -345,6 +380,137 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
                 ->setDecoratedService('http_client', null, 0, ContainerInterface::IGNORE_ON_INVALID_REFERENCE)
                 ->setArguments([new Reference('.inner'), $provider, $config['header_name']]);
         }
+    }
+
+    /**
+     * Since 2.3: the hash chain. Every port is always resolvable: {@see NullAuditChain} while `sealing.enabled` is off,
+     * the DBAL services when it is on (which needs the action log and symfony/lock).
+     *
+     * @param array{enabled: bool, table_prefix: string, batch_size: int, settle_seconds: int, lookback_ids: int, start_after_id: ?int, unsealed_grace_seconds: int, verify_batch_size: int, lock_factory: string, lock_key: ?string, lock_ttl: int, lock_wait_seconds: int, fields: array{plain: list<string>, keys: list<string>, personal: list<string>}, signing: array{algorithm: string, key: ?string, key_id: string, service: ?string}} $config
+     */
+    private function loadSealing(array $config, ContainerBuilder $container): void
+    {
+        $container->setParameter('nowo_audit_kit.sealing.enabled', $config['enabled']);
+        $container->register(NullAuditChain::class, NullAuditChain::class);
+        $ports = [
+            AuditSealerInterface::class           => DbalAuditSealer::class,
+            AuditChainVerifierInterface::class    => DbalAuditChainVerifier::class,
+            AuditCheckpointWriterInterface::class => DbalAuditCheckpointWriter::class,
+            AuditRedactorInterface::class         => DbalAuditRedactor::class,
+            AuditChainReaderInterface::class      => DbalAuditChainReader::class,
+            AuditChainAnchorInterface::class      => DbalAuditChainAnchor::class,
+        ];
+
+        if (!$config['enabled']) {
+            foreach (array_keys($ports) as $port) {
+                $container->setAlias($port, NullAuditChain::class);
+            }
+            $this->wirePurgeCheckpoints($container);
+
+            return;
+        }
+
+        if ($container->getParameter('nowo_audit_kit.action_log.enabled') !== true) {
+            throw new InvalidArgumentException('"nowo_audit_kit.sealing.enabled" needs the action log: set "nowo_audit_kit.action_log.entity_class".');
+        }
+
+        if (!class_exists(self::LOCK_FACTORY_CLASS)) {
+            throw new InvalidArgumentException('"nowo_audit_kit.sealing.enabled" needs symfony/lock: composer require symfony/lock.'); // @codeCoverageIgnore
+        }
+
+        $prefix = $config['table_prefix'];
+        $container->register(SealSchema::class, SealSchema::class)->setArguments([$prefix]);
+        $container->register(SealFieldMap::class, SealFieldMap::class)
+            ->setArguments([$config['fields']['plain'], $config['fields']['keys'], $config['fields']['personal']]);
+        $container->register(SealStore::class, SealStore::class)->setArguments([
+            new Reference('doctrine'),
+            '%nowo_audit_kit.action_log.entity_class%',
+            new Reference(SealSchema::class),
+            new Reference(SealFieldMap::class),
+            new Reference(ClockInterface::class, ContainerInterface::NULL_ON_INVALID_REFERENCE),
+        ]);
+        $container->register(SealLock::class, SealLock::class)->setArguments([
+            new Reference($config['lock_factory']),
+            $config['lock_key'] ?? SealLock::RESOURCE . $prefix,
+            $config['lock_ttl'],
+            $config['lock_wait_seconds'],
+        ]);
+
+        $store      = new Reference(SealStore::class);
+        $lock       = new Reference(SealLock::class);
+        $dispatcher = new Reference('event_dispatcher', ContainerInterface::NULL_ON_INVALID_REFERENCE);
+        $logger     = new Reference('logger', ContainerInterface::NULL_ON_INVALID_REFERENCE);
+        $keys       = $this->sealKeyProvider($config['signing'], $container);
+        $container->register(DbalAuditSealer::class, DbalAuditSealer::class)
+            ->setArguments([$store, $lock, $config['batch_size'], $config['settle_seconds'], $config['lookback_ids'], $config['start_after_id'], $config['unsealed_grace_seconds']]);
+        $container->register(DbalAuditChainVerifier::class, DbalAuditChainVerifier::class)
+            ->setArguments([$store, $config['verify_batch_size'], $dispatcher, $logger, $keys, $config['settle_seconds'], $config['lookback_ids'], $config['start_after_id'], $config['unsealed_grace_seconds']]);
+        $container->register(DbalAuditCheckpointWriter::class, DbalAuditCheckpointWriter::class)->setArguments([$store, $lock, $keys]);
+        $container->register(DbalAuditRedactor::class, DbalAuditRedactor::class)->setArguments([$store, $lock, $keys]);
+        $container->register(DbalAuditChainReader::class, DbalAuditChainReader::class)->setArguments([$store, $config['start_after_id']]);
+        $container->register(DbalAuditChainAnchor::class, DbalAuditChainAnchor::class)
+            ->setArguments([$store, $keys, $dispatcher, $logger]);
+        foreach ($ports as $port => $service) {
+            $container->setAlias($port, $service);
+        }
+
+        $commands = [
+            SealAuditChainCommand::class   => [SealAuditChainCommand::NAME, AuditSealerInterface::class],
+            VerifyAuditChainCommand::class => [VerifyAuditChainCommand::NAME, AuditChainVerifierInterface::class],
+            AnchorAuditChainCommand::class => [AnchorAuditChainCommand::NAME, AuditChainAnchorInterface::class],
+        ];
+        foreach ($commands as $class => [$name, $port]) {
+            $container->register($class, $class)
+                ->setArguments([new Reference($port)])
+                ->addTag('console.command', ['command' => $name]);
+        }
+
+        if (interface_exists(self::MESSENGER_MIDDLEWARE_INTERFACE)) {
+            $container->register(SealAuditChainHandler::class, SealAuditChainHandler::class)
+                ->setArguments([new Reference(AuditSealerInterface::class)])
+                ->addTag('messenger.message_handler', ['handles' => SealAuditChainMessage::class]);
+            $container->register(VerifyAuditChainHandler::class, VerifyAuditChainHandler::class)
+                ->setArguments([new Reference(AuditChainVerifierInterface::class)])
+                ->addTag('messenger.message_handler', ['handles' => VerifyAuditChainMessage::class]);
+        }
+
+        $container->register(SealSchemaListener::class, SealSchemaListener::class)
+            ->setArguments([new Reference(SealSchema::class), '%nowo_audit_kit.action_log.entity_class%'])
+            ->addTag('doctrine.event_listener', ['event' => 'postGenerateSchema']);
+
+        $this->wirePurgeCheckpoints($container);
+    }
+
+    /** Since 2.3: the purge command writes its checkpoint through the port (a no-op while sealing is off). */
+    private function wirePurgeCheckpoints(ContainerBuilder $container): void
+    {
+        if ($container->hasDefinition(PurgeActionLogCommand::class)) {
+            $container->getDefinition(PurgeActionLogCommand::class)->setArgument('$checkpoints', new Reference(AuditCheckpointWriterInterface::class));
+        }
+    }
+
+    /**
+     * @param array{algorithm: string, key: ?string, key_id: string, service: ?string} $signing
+     */
+    private function sealKeyProvider(array $signing, ContainerBuilder $container): ?Reference
+    {
+        if ($signing['service'] !== null) {
+            return new Reference($signing['service']);
+        }
+
+        $classes = ['hmac-sha256' => HmacSealKeyProvider::class, 'ed25519' => Ed25519SealKeyProvider::class];
+        if (!isset($classes[$signing['algorithm']])) {
+            return null;
+        }
+
+        if ($signing['key'] === null || $signing['key'] === '') {
+            throw new InvalidArgumentException(sprintf('"nowo_audit_kit.sealing.signing.key" is required with the "%s" algorithm.', $signing['algorithm']));
+        }
+
+        $container->register(AuditSealKeyProviderInterface::class, $classes[$signing['algorithm']])
+            ->setArguments([$signing['key'], $signing['key_id']]);
+
+        return new Reference(AuditSealKeyProviderInterface::class);
     }
 
     /** Since 2.2: the {@see TimelineMerger} over every service tagged {@see self::TIMELINE_SOURCE_TAG}. */

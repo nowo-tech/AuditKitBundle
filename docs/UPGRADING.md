@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.3.0](#to-230)
 - [To 2.2.0](#to-220)
 - [To 2.1.0](#to-210)
 - [To 2.0.0](#to-200)
@@ -64,6 +65,36 @@
   - [1.0.0](#100)
 
 ## Unreleased
+
+## To 2.3.0
+
+From **2.2.x**:
+
+```bash
+composer update nowo-tech/audit-kit-bundle
+```
+
+Additive: nothing changes until you opt in. To seal the action log (see [SEALING.md](SEALING.md)):
+
+1. `composer require symfony/lock` and set `nowo_audit_kit.sealing.enabled: true` (point `sealing.lock_factory` at a
+   store shared by all servers when more than one host runs the sealer).
+2. Review `sealing.fields`: list your own extra columns in `plain` or `personal`; anything that erasure or an
+   `ON DELETE SET NULL` rewrites must not be `plain`.
+3. Configure a signing key (`sealing.signing`, HMAC or Ed25519, from a secret) — required in production: checkpoint /
+   redaction entries and anchors are then signed and verification requires it. Without one, verification logs
+   `audit.chain.unsigned`.
+4. Generate and run a migration (`doctrine:migrations:diff`): it adds `nowo_audit_seal` and `nowo_audit_anchor` (prefix
+   configurable).
+5. Schedule `nowo:audit-kit:seal` every minute, `nowo:audit-kit:verify --from=1` nightly and `nowo:audit-kit:anchor`
+   daily; copy each anchor outside the database and check stored copies with `nowo:audit-kit:verify --anchor=<file>`.
+   The first runs seal the existing rows, oldest first (set `sealing.start_after_id` to start after a given id instead).
+6. Route every delete of action log rows through `AuditCheckpointWriterInterface::checkpoint()` (the bundle's purge
+   command does it itself, passing a lock keep-alive to your delete), and call `AuditRedactorInterface::redact()` /
+   `redactInvolving()` in the same transaction as erasing personal fields, or before deleting a user.
+
+The chain ports are registered also while sealing is off (no-op `NullAuditChain`). `PurgeActionLogCommand` gained an
+optional last constructor argument (`$checkpoints`), and `ActionLogRepository::purgeBefore()` / `KeysetDelete::run()` an
+optional last `$afterBatch` callback; hosts that call them need no change.
 
 ## To 2.2.0
 

@@ -9,6 +9,8 @@ use Doctrine\Persistence\ManagerRegistry;
 use Nowo\AuditKitBundle\ActionLog\AbstractActionLog;
 use Nowo\AuditKitBundle\ActionLog\AbstractIdActionLog;
 use Nowo\AuditKitBundle\ActionLog\ActionLogRepository;
+use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
+use Nowo\AuditKitBundle\Seal\SealLockedException;
 use Nowo\TransactionDoctrine\ConflictCode;
 use Nowo\TransactionDoctrine\WriteUnit\ConcurrencyConflict;
 use Psr\Clock\ClockInterface;
@@ -36,6 +38,9 @@ final class PurgeActionLogCommand extends Command
     /** Since 1.17: exit code of a run stopped by a lock conflict (EX_TEMPFAIL: try again later). */
     public const EXIT_CONFLICT = 75;
 
+    /** Since 2.3: reason of the hash-chain checkpoint written before a purge. */
+    public const CHECKPOINT_REASON = 'retention_purge';
+
     /**
      * @param class-string<AbstractActionLog>|class-string<AbstractIdActionLog> $entityClass
      * @param list<string> $defaultActions
@@ -47,6 +52,7 @@ final class PurgeActionLogCommand extends Command
         private readonly int $defaultDays = 90,
         private readonly int $batchSize = ActionLogRepository::DEFAULT_BATCH_SIZE,
         private readonly ?ClockInterface $clock = null,
+        private readonly ?AuditCheckpointWriterInterface $checkpoints = null,
     ) {
         parent::__construct();
     }
@@ -88,9 +94,27 @@ final class PurgeActionLogCommand extends Command
         }
 
         // REQ-DI-001: the cutoff comes from the injected PSR-20 clock (the bundle wires the app clock service).
-        $now = $this->clock?->now() ?? new DateTimeImmutable();
+        $now     = $this->clock?->now() ?? new DateTimeImmutable();
+        $cutoff  = $now->modify(sprintf('-%d days', $days));
+        $deleted = 0;
         try {
-            $deleted = $repository->purgeBefore($now->modify(sprintf('-%d days', $days)), $actions, $batchSize);
+            if ($this->checkpoints instanceof AuditCheckpointWriterInterface) {
+                // Since 2.3: with sealing on, a checkpoint at the chain head first, under the seal lock (none when
+                // nothing is deleted).
+                // @igor-ignore - checkpoint() only calls the closure while it holds the lock; it never keeps it.
+                $this->checkpoints->checkpoint(self::CHECKPOINT_REASON, null, static function (callable $keepAlive) use ($repository, $cutoff, $actions, $batchSize, &$deleted): int {
+                    // @igor-ignore - purgeBefore() only calls the callback between batches; it never keeps it.
+                    return $deleted = $repository->purgeBefore($cutoff, $actions, $batchSize, static function () use ($keepAlive): void {
+                        $keepAlive();
+                    });
+                });
+            } else {
+                $deleted = $repository->purgeBefore($cutoff, $actions, $batchSize);
+            }
+        } catch (SealLockedException $locked) {
+            $io->error(sprintf('%s: %s Run the command again in %d second(s) or later.', $locked->conflictCode(), $locked->getMessage(), $locked->retryAfterSeconds));
+
+            return self::EXIT_CONFLICT;
         } catch (ConcurrencyConflict $conflict) {
             $code = ConflictCode::forFailure($conflict);
             $io->error(sprintf(

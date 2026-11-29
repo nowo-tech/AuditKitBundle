@@ -67,6 +67,8 @@ final class KeysetDelete
      * @param array<int|string, mixed> $params values for `$where` (a list for `?`, a map for `:name`)
      * @param array<int<0, max>|string, ArrayParameterType|ParameterType|string|Type> $types DBAL types keyed like
      *                                                                                       `$params` (or type names)
+     * @param (callable(int $deletedSoFar): void)|null $afterBatch since 2.3, called after every deleted batch (e.g. to
+     *                                                             keep a lock alive)
      *
      * @throws InvalidArgumentException when `$params` / `$types` use the reserved name {@see self::AFTER_ID_PARAMETER}
      * @throws ConcurrencyConflict since 1.17, on a lock conflict outside a transaction (see the class description)
@@ -81,6 +83,7 @@ final class KeysetDelete
         array $types = [],
         int $batchSize = self::DEFAULT_BATCH_SIZE,
         string $idColumn = 'id',
+        ?callable $afterBatch = null,
     ): int {
         $positional = array_is_list($params);
         if (!$positional && (array_key_exists(self::AFTER_ID_PARAMETER, $params) || array_key_exists(self::AFTER_ID_PARAMETER, $types))) {
@@ -146,6 +149,9 @@ final class KeysetDelete
             $afterId = $ids[count($ids) - 1];
             $deleted += $batchDeleted;
             $attempt = 1;
+            if ($afterBatch !== null) {
+                $afterBatch($deleted);
+            }
         } while ($replay || count($rawIds) === $batchSize);
 
         return $deleted;

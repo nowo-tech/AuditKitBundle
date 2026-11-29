@@ -30,7 +30,7 @@
   - [Reading by correlation id](#reading-by-correlation-id)
   - [Timeline contract](#timeline-contract)
   - [Worker mode](#worker-mode)
-  - [Not in 2.2: the hash chain](#not-in-22-the-hash-chain)
+- [Hash chain (since 2.3)](#hash-chain-since-23)
 - [Overriding templates](#overriding-templates)
 - [Doctrine migrations](#doctrine-migrations)
 - [Behaviour summary](#behaviour-summary)
@@ -724,11 +724,36 @@ the provider on every call. The recorder sets the id on the entity it persists (
 `messenger:consume` without `--no-reset` resets services after each message, the holder included: log lines the
 worker writes between messages then carry no id (the messages themselves do).
 
-### Not in 2.2: the hash chain
+## Hash chain (since 2.3)
 
-Sealing the log (hash chain, checkpoints, `verify`, `redact()`) is planned for a later release. It will add a
-`redacted_at` column on the traceable entity and separate seal / checkpoint tables keyed by the row id; the 2.2 columns
-and the canonical form it will hash (`correlation_id`, `caused_by`, the keys of `changes`) stay as they are.
+Opt-in tamper evidence for the action log: `nowo_audit_kit.sealing.enabled: true`, then
+`doctrine:migrations:diff` (the three chain tables are added to the generated schema). Full reference, including the
+canonical form: [SEALING.md](SEALING.md). Options: [CONFIGURATION.md](CONFIGURATION.md#hash-chain-since-23).
+
+Schedule three commands (cron or Symfony Scheduler; or dispatch `SealAuditChainMessage` / `VerifyAuditChainMessage`):
+
+```bash
+bin/console nowo:audit-kit:seal          # every minute (single run, never waits)
+bin/console nowo:audit-kit:verify --from=1   # nightly, whole chain; --anchor=<file> checks a stored anchor
+bin/console nowo:audit-kit:anchor        # daily: prints the signed head anchor as JSON
+```
+
+Hosts inject the ports (they resolve to a no-op while sealing is off):
+
+```php
+use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
+use Nowo\AuditKitBundle\Seal\AuditRedactorInterface;
+
+// Before deleting log rows yourself (the bundle's purge command already does this):
+$checkpoints->checkpoint('project_history_clear', $userId, fn (callable $keepAlive): int => $repository->deleteForScope($scope));
+
+// Erasure: rewrite the personal fields and name the rows in one transaction; before deleting a user, redact its rows.
+$redactor->redact($touchedIds);
+$redactor->redactInvolving($userId);
+```
+
+Listen to `AuditChainBrokenEvent` to alert someone, `AuditChainVerifiedEvent` to store the last result and
+`AuditChainAnchoredEvent` to copy the anchor outside the database.
 
 ## Overriding templates
 

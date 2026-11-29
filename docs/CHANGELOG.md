@@ -58,6 +58,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Tamper-evident hash chain over the action log (opt-in, `nowo_audit_kit.sealing`), see [SEALING.md](SEALING.md):
+  - `nowo:audit-kit:seal` / `AuditSealerInterface`: seals unsealed rows in id order under one lock (Symfony Lock, configurable factory and key), batches of 500 in a transaction with a locking read that skips rows other transactions hold; never waits; rows dated in the future are sealed at once; `SealAuditChainMessage`.
+  - Canonical form `v1` (`CanonicalForm`): `row_hash = SHA-256(prev_hash ‖ canonical entry)`, personal fields only through `pii_digest = HMAC-SHA-256(row_salt, fields)`, lossless JSON numbers; configurable plain / keys / personal properties per action log class (unknown names fail); actor and subject are personal by default (`ON DELETE SET NULL`).
+  - Checkpoint and redaction **chain entries** (signed with the configured key, which is required in production; verification logs `audit.chain.unsigned` without one): a checkpoint names exactly the rows its delete pruned (`pruned_by`), a redaction exactly the rows it redacted (`redacted_by`); a mark excuses a row only when it points to an entry of the right kind inside the verified range.
+  - `nowo:audit-kit:verify [--from] [--limit] [--anchor]` / `AuditChainVerifierInterface::verify()` and `verifyAnchor()`: keyset walk in constant memory from the latest checkpoint (or from genesis with `--from=1`), unsealed-row detection, anchor check (signature, head, hash, entry counts); exit 1 naming the first broken `chain_seq`; `VerificationResult` with `firstBroken {chainSeq, actionLogId, reason}`; `AuditChainVerifiedEvent`, `AuditChainBrokenEvent`; `VerifyAuditChainMessage`.
+  - `AuditCheckpointWriterInterface::checkpoint($reason, $actor, $delete)`: the delete (with a lock keep-alive) and the entry under the seal lock, no entry when no sealed row was removed; `nowo:audit-kit:action-log:purge` uses it.
+  - `AuditRedactorInterface::redact(list<int>)` / `redactInvolving($userId)`: drop the row salt and append a redaction entry, under the seal lock.
+  - `AuditChainReaderInterface` (head, unsealed count, seal of a row, checkpoints, latest anchor) and `AuditChainAnchorInterface` / `nowo:audit-kit:anchor`: the current head with its entry counts, returned as data, logged as `audit.chain.head`, signed with HMAC-SHA-256 or Ed25519 (`AuditSealKeyProviderInterface`), `AuditChainAnchoredEvent`.
+  - Tables `<prefix>seal`, `<prefix>anchor` (DBAL, added to the generated schema; `SealSchema`).
+  - While sealing is off every port resolves to the no-op `NullAuditChain`.
+- `KeysetDelete::run()` and `ActionLogRepository::purgeBefore()` take an optional callback run after every deleted batch.
+
+### Changed
+
+- `composer.lock` refreshed (development dependencies; no constraint changed).
+
 ### Documentation
 
 - The correlation options that apply only with the bundle's provider (`inbound_headers`, `inbound_trusted_proxies_only`, `response_header_paths`, `messenger_child_ids`) are now marked as having no effect with a host provider, in USAGE and UPGRADING.
