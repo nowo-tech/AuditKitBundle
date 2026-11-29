@@ -259,7 +259,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         gc_divisor?: scalar|Param|null,
  *         gc_probability?: scalar|Param|null,
  *         gc_maxlifetime?: scalar|Param|null,
- *         save_path?: scalar|Param|null, // Defaults to "%kernel.cache_dir%/sessions" if the "handler_id" option is not null.
+ *         save_path?: scalar|Param|null, // Defaults to "%kernel.share_dir%/sessions" if the "handler_id" option is not null.
  *         metadata_update_threshold?: int|Param, // Seconds to wait between 2 session metadata updates. // Default: 0
  *     },
  *     request?: bool|array{ // Request configuration
@@ -522,7 +522,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         },
  *         mock_response_factory?: scalar|Param|null, // `true` to always return empty 200 responses, or the id of the service to use to generate mock responses - which should be either an invokable or an iterable.
  *         scoped_clients?: array<string, Param|string|array{ // Default: []
- *             scope?: scalar|Param|null, // The regular expression that the request URL must match before adding the other options. When none is provided, the base URI is used instead.
+ *             scope?: scalar|Param|null, // The regular expression that the request URL must match before adding the other options. When none is provided, the base URI is used instead. The regular expression should end with a "/", for example "https://api\.github\.com/", so that it doesn't match other hosts.
  *             base_uri?: scalar|Param|null, // The URI to resolve relative URLs, following rules in RFC 3985, section 2.
  *             auth_basic?: scalar|Param|null, // An HTTP Basic authentication "username:password".
  *             auth_bearer?: scalar|Param|null, // A token enabling HTTP Bearer authorization.
@@ -1185,11 +1185,13 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *             class_metadata_factory_name?: scalar|Param|null, // Default: "Doctrine\\ORM\\Mapping\\ClassMetadataFactory"
  *             default_repository_class?: scalar|Param|null, // Default: "Doctrine\\ORM\\EntityRepository"
  *             auto_mapping?: scalar|Param|null, // Default: false
+ *             auto_discover_entities?: bool|Param|null, // Registers all entity classes discovered by the container scan, removing the need for explicit "mappings". When not set, enabled if neither "mappings" nor "auto_mapping" is configured and Symfony 8.2 and doctrine/orm 3.6 are available. // Default: null
  *             naming_strategy?: scalar|Param|null, // Default: "doctrine.orm.naming_strategy.default"
  *             quote_strategy?: scalar|Param|null, // Default: "doctrine.orm.quote_strategy.default"
  *             typed_field_mapper?: scalar|Param|null, // Default: "doctrine.orm.typed_field_mapper.default"
  *             entity_listener_resolver?: scalar|Param|null, // Default: null
  *             fetch_mode_subselect_batch_size?: scalar|Param|null,
+ *             use_schema_editor_api?: bool|Param|null, // Set to "true" or "false" to explicitly opt in or out of the schema editor API for schema generation. Requires doctrine/dbal 4.5 or higher and doctrine/orm 3.8 or higher. // Default: null
  *             repository_factory?: scalar|Param|null, // Default: "doctrine.orm.container_repository_factory"
  *             schema_ignore_classes?: list<scalar|Param|null>,
  *             validate_xml_mapping?: bool|Param, // Set to "true" to opt-in to the new mapping driver mode that was added in Doctrine ORM 2.14 and will be mandatory in ORM 3.0. See https://github.com/doctrine/orm/pull/6728. // Default: false
@@ -1227,7 +1229,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *                 mapping?: scalar|Param|null, // Default: true
  *                 type?: scalar|Param|null,
  *                 dir?: scalar|Param|null,
- *                 alias?: scalar|Param|null,
+ *                 alias?: scalar|Param|null, // Deprecated: The "doctrine.orm.entity_managers..mappings..alias.alias" option is deprecated and will be removed in DoctrineBundle 4.0, as Doctrine ORM no longer supports entity namespace aliases.
  *                 prefix?: scalar|Param|null,
  *                 is_bundle?: bool|Param,
  *             }>,
@@ -1266,6 +1268,44 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         blameable?: bool|Param, // When false, blame fields are not managed for this profile. // Default: true
  *         timestampable?: bool|Param, // When false, timestamp fields are not managed for this profile. // Default: true
  *     }>,
+ *     correlation?: array{ // Since 2.2: correlation id (nowo-tech/correlation-contract). The action log, the log processor and the outgoing-request header read the CorrelationIdProviderInterface service: alias it to your provider, or set provider: true to use the bundle's.
+ *         provider?: bool|Param, // Register the bundle's provider (CorrelationIdHolder) and its listeners: one id per main request (inbound header or new), per console command and per received message. Off by default: hosts with a provider of their own alias it instead. // Default: false
+ *         header_name?: scalar|Param|null, // Header that carries the id on responses (response_header_paths) and outgoing requests (http_client); an HTTP token. Inbound headers are configured separately (inbound_headers). // Default: "X-Correlation-Id"
+ *         inbound_headers?: list<scalar|Param|null>,
+ *         inbound_trusted_proxies_only?: bool|Param, // With provider: true and inbound_headers set, read them only from trusted proxies (framework.trusted_proxies). This checks the connection, not the header: the proxy must still strip or overwrite client-sent values. // Default: true
+ *         response_header_paths?: list<scalar|Param|null>,
+ *         messenger_child_ids?: bool|Param, // With provider: true, a received message runs under a new id with caused_by = the dispatching id, instead of the dispatching id itself. // Default: false
+ *         http_client?: bool|Param, // Decorate http_client so outgoing requests carry X-Correlation-Id (needs symfony/http-client). // Default: false
+ *         mailer?: bool|Param, // Add header_name with the current id to outgoing e-mails (needs symfony/mailer), unless already set. // Default: false
+ *         monolog?: bool|Param, // Add correlation_id / caused_by to Monolog records (when monolog/monolog 3 is installed). // Default: true
+ *     },
+ *     sealing?: array{ // Since 2.3: tamper-evident hash chain over the action log (needs action_log.entity_class and symfony/lock). Off by default. See docs/SEALING.md.
+ *         enabled?: bool|Param, // Compile-time switch: register the sealer, verifier, checkpoint writer, redactor, reader, anchor and their commands, and add the chain tables to the generated schema. Must be a literal boolean: use "active" to switch the chain with an env var. // Default: false
+ *         active?: bool|Param, // Since 2.4.0: runtime switch while "enabled" is on; env-capable ("%env(bool:AUDIT_SEAL_ACTIVE)%"). While false nothing is sealed, verified or anchored, checkpoint() only runs the delete, and redaction still marks sealed rows and appends its entry. See docs/SEALING.md. // Default: true
+ *         table_prefix?: scalar|Param|null, // Prefix of the chain tables (<prefix>seal, <prefix>checkpoint, <prefix>anchor). // Default: "nowo_audit_"
+ *         batch_size?: int|Param, // Rows sealed per batch (one SELECT and one multi-row INSERT in a transaction). // Default: 500
+ *         settle_seconds?: int|Param, // Rows younger than this (created_at) are left for the next run, so rows of transactions still open are not skipped. // Default: 2
+ *         lookback_ids?: int|Param, // Ids below the highest sealed id that are still searched for unsealed rows (rows committed late, out of id order). // Default: 10000
+ *         start_after_id?: int|Param, // Action log rows with an id up to this value are never sealed (null: rows written before 2.3 are sealed too, oldest first). // Default: null
+ *         unsealed_grace_seconds?: int|Param, // Verification fails (unsealed_row) for a log row without a seal row that is older than settle_seconds plus this, below the look-back window, or dated further in the future than this; the sealer seals such future-dated rows at once. // Default: 3600
+ *         verify_batch_size?: int|Param, // Seal rows read per verification batch (keyset, constant memory). // Default: 1000
+ *         lock_factory?: scalar|Param|null, // Symfony Lock factory service. Use a store shared by every server (e.g. a DBAL or Redis store) when the sealer can run on more than one host. // Default: "lock.factory"
+ *         lock_key?: scalar|Param|null, // Key of the one lock shared by seal(), checkpoint(), redact() and redactInvolving() (null: "nowo_audit_kit.seal." followed by the table prefix). // Default: null
+ *         lock_ttl?: int|Param, // Seal lock TTL in seconds (refreshed after every batch). // Default: 300
+ *         lock_wait_seconds?: int|Param, // How long checkpoint(), redact() and redactInvolving() wait for the seal lock before failing with CONFLICT_001 (the sealer never waits). // Default: 30
+ *         fields?: array{ // Properties of the action log entity (field or to-one association names) in the canonical form. Names the entity does not map are ignored. The id is always sealed.
+ *             plain?: list<scalar|Param|null>,
+ *             keys?: list<scalar|Param|null>,
+ *             personal?: list<scalar|Param|null>,
+ *         },
+ *         signing?: array{ // Signature of the head anchors.
+ *             algorithm?: "none"|"hmac-sha256"|"ed25519"|Param, // "none" (unsigned), "hmac-sha256" (key: the shared secret) or "ed25519" (key: base64 of the 64-byte sodium secret key; needs ext-sodium). // Default: "none"
+ *             key?: scalar|Param|null, // Signing key, from a secret (e.g. "%env(AUDIT_SEAL_KEY)%"). Never commit it. // Default: null
+ *             key_id?: scalar|Param|null, // Identifier stored with each anchor (change it when you rotate the key). // Default: "default"
+ *             service?: scalar|Param|null, // Service implementing AuditSealKeyProviderInterface; overrides algorithm / key. // Default: null
+ *             allow_unsigned?: bool|Param, // Since 2.4.0: with algorithm "none" and kernel.debug false, the active chain fails at first use (SealNotReadyException). True keeps the 2.3.0 behaviour (warning only). // Default: false
+ *         },
+ *     },
  *     action_log?: array{ // Opt-in action log (who did what, to whom). Enabled when entity_class is set.
  *         entity_class?: scalar|Param|null, // Host entity extending Nowo\AuditKitBundle\ActionLog\AbstractActionLog (user relations) or, since 1.14, AbstractIdActionLog (user id columns, no foreign key). Null disables the action log services. // Default: null
  *         register_mapping?: bool|Param, // Prepend the Doctrine ORM mapping of the action log superclasses on the default entity manager. Disable to map them yourself (several entity managers). // Default: true
@@ -1273,6 +1313,12 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         scope_context_key?: scalar|Param|null, // Context key copied into `scope` by ActionLogRecorder when no scope is passed (e.g. project_uuid). // Default: null
  *         capture_ip?: bool|Param, // Store the client IP of the current request. // Default: true
  *         flush_mode?: "host"|"isolated"|Param, // Since 1.15: what recordAndFlush() / recordIdsAndFlush() flush. "isolated" (default since 2.0, REQ-ARCH-001 rule 6): only the new row, through a short-lived entity manager of the bundle on the same connection; the application unit of work is neither flushed nor cleared, so your pending changes stay pending. "host" (the 1.x default, kept as an explicit choice): the entity manager that maps the action log class, with every pending change of the application. // Default: "isolated"
+ *         changes?: array{ // Since 2.2: how ChangeSetBuilder masks and bounds the before -> after changes stored in the `changes` column.
+ *             secret_fields?: list<scalar|Param|null>,
+ *             secret_pattern?: scalar|Param|null, // Regular expression of secret-looking field names: masked without a policy, refused as "plain" in a policy, masked as nested array keys. // Default: "/password|passwd|passphrase|pwd|secret|token|key|dsn|credential|private|auth|cookie|session|bearer|otp|salt|signature|cvv/i"
+ *             max_string_length?: int|Param, // Strings longer than this (characters) are stored as their lengths only. // Default: 500
+ *             max_bytes?: int|Param, // Largest JSON of one change set; fields beyond it are cut field by field. // Default: 16384
+ *         },
  *         purge?: array{
  *             older_than_days?: int|Param, // Default --older-than-days of nowo:audit-kit:action-log:purge. // Default: 90
  *             batch_size?: int|Param, // Rows deleted per keyset batch. // Default: 1000
@@ -1286,6 +1332,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *     icon_set?: "bootstrap-icons"|"tabler-icons"|"ux_icon"|"svg_inline"|"none"|Param, // Icon rendering: bootstrap-icons|tabler-icons|ux_icon|svg_inline|none. // Default: "bootstrap-icons"
  *     row_actions_display?: "icon"|"text"|"icon_text"|Param, // Table/list row actions: icon (glyph only) | text (label only) | icon_text (both). // Default: "icon"
  *     row_actions_confirm?: "inline"|"native"|"dialog"|Param, // confirm_message of 1.x row_actions POST hashes (2.22, REQ-UI-003): inline = onsubmit="return confirm(…)" (default, unchanged markup); native | dialog = no inline handler, the confirm-submit Stimulus peer asks (window.confirm or the kit <dialog>). native / dialog need the confirm-submit peer registered. // Default: "inline"
+ *     table_confirm?: "per_row"|"shared"|Param, // Row actions with a Confirm in the `table` partial (2.68): per_row = one confirm <dialog> (title, message, POST form + CSRF) per row (default, deprecated: the default becomes shared in 3.0); shared = ONE dialog per table filled when it opens, each row keeps only its toggle and a hidden POST form. The `table` partial option confirm_shared wins. // Default: "per_row"
  *     action_icons?: array<string, scalar|Param|null>,
  *     action_variants?: array<string, scalar|Param|null>,
  *     panel_path_rewrites?: array<string, scalar|Param|null>,
@@ -1378,9 +1425,24 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *     auth_panel?: array{ // 2.44: the auth scaffold (page/auth.html.twig) panel (Twig global nowo_ui_kit_auth_panel).
  *         brand?: "auto"|"none"|Param, // auto (default, the 2.43 markup): the panel brand region prints the appearance logo lockup, else AuthPage::brand as text; none: the panel prints no brand region (a host guest layout that prints its own brand). A render variable nowo_ui_auth_brand (auto | none) wins over it. // Default: "auto"
  *     },
+ *     dialogs?: array{ // 2.70: the runtime that drives the on-demand dialogs (the remote_form_dialog shell, confirm_dialog with dialog_src, the shared confirm dialog of confirm_shared / table_confirm: shared).
+ *         runtime?: "iife"|"stimulus"|Param, // iife (default, unchanged markup): js/nowo-ui-dialog.js and js/nowo-ui-confirm.js drive them. stimulus: the shells also carry the Stimulus peers (remote-form-dialog in delegated mode, confirm-shared), for pages that load only the peers; the openers keep their markup, and with both runtimes loaded the peers win (the IIFE runtimes leave a dialog claimed by a peer alone). The partial option `runtime` (or `stimulus: true` on confirm_dialog) wins. // Default: "iife"
+ *     },
  *     remote_dialog?: array{ // 2.28 remote form dialog (X-Nowo-Dialog requests).
  *         convert_redirects?: bool|Param, // Turn a RedirectResponse answered to a dialog request (X-Nowo-Dialog: 1, main request) into 204 + X-Nowo-Redirect when its Location is a same-origin path, so redirectToRoute() controllers work in the dialog without code changes. // Default: false
  *         step_routes?: list<scalar|Param|null>,
+ *         direct_get?: array{ // 2.73: remote dialog content opened directly (address bar, bookmark, a link from another site). A top-level GET of a route listed here (Sec-Fetch-Mode: navigate, no dialog header, not from a page of this origin unless redirect_same_origin) answered 200 is redirected (302) to its owning page with a reopen query (`<query_parameter>[route]` + `[params]`), and the owning page opens the dialog on that route. Opt-in per route, empty by default; a kit prepends its own routes. Denied requests (403/404) are never redirected.
+ *             query_parameter?: scalar|Param|null, // Name of the reopen query parameter on the owning page. // Default: "_dialog"
+ *             routes?: array<string, bool|array{ // Default: []
+ *                 enabled?: bool|Param, // false (or the entry itself set to false) unmarks a route a kit marked. // Default: true
+ *                 page?: scalar|Param|null, // Default: null
+ *                 dialog?: scalar|Param|null, // Default: null
+ *                 page_parameters?: list<scalar|Param|null>,
+ *                 page_defaults?: array<string, scalar|Param|null>,
+ *                 page_resolver?: scalar|Param|null, // 2.74: id of a Nowo\UiKitBundle\Dialog\RemoteDialogPageResolverInterface service for page parameters that come from the record (it runs after the controller's access check; null or an exception = no redirect). // Default: null
+ *                 redirect_same_origin?: bool|Param, // Also redirect a navigation started from a page of this origin (Sec-Fetch-Site: same-origin: a link followed without JavaScript or opened in a new tab). Default false: those keep the route's own page (the no-JS fallback). // Default: false
+ *             }>,
+ *         },
  *         request_header?: scalar|Param|null, // 2.33: request header the dialog sends with "1" (both drivers, RemoteDialogResponder, the redirect listener, nowo_ui_dialog_request()). // Default: "X-Nowo-Dialog"
  *         redirect_header?: scalar|Param|null, // 2.33: response header of the success answer (204 + <path>: the dialog closes and the page goes there). // Default: "X-Nowo-Redirect"
  *         location_header?: scalar|Param|null, // 2.33: response header of the step answer (204 + <path>: the dialog stays open and loads the next step). // Default: "X-Nowo-Dialog-Location"
@@ -1393,6 +1455,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         tokens?: array<string, mixed>,
  *         tokens_dark?: array<string, mixed>,
  *         confirm_message_in_header?: bool|Param, // Confirm dialogs and the full-page confirm render the message inside the header, under the title (hosts whose dialog header is title + message). View\Confirm::messageInHeader wins when set. // Default: false
+ *         form_actions_order?: "cancel_first"|"primary_first"|Param, // 2.66: order of the form actions row (form scaffold, `form_actions` partial). primary_first (default; 2.66.1 restores the 2.65 order) = the primary first, secondary actions, Cancel last; cancel_first (opt-in) = Cancel, secondary actions, then the primary last, on the right. Dialog footers, dialog form fragments (Cancel closes the dialog), the full-page confirm and the wizard always keep Cancel / Back first. The DOM order is the visual and focus order (never reversed with CSS). // Default: "primary_first"
  *         popover_menus?: bool|Param, // 2.4: menu / kebab / row-action menus render their panel as a native [popover] (browser top layer: never clipped by table scrollers or cards; nowo-ui-popover.js places it). The partial option `popover` wins. // Default: false
  *         context_menus?: bool|Param, // 2.54: kebab / row-action menus also open as the context menu of the row or card around them (right-click, the ContextMenu key, Shift+F10, long press on touch), with the same items. Loads the opt-in context-menu runtime through the scripts partial. The partial option `context_menu` wins; data-nowo-ui-context-menu="off" opts a row out. // Default: false
  *         form_errors_after_widget?: bool|Param, // 2.10: the UiKit form theme (form/nowo_ui_layout.html.twig) prints a field's errors after its widget (and before the help), instead of Symfony's order (label, errors, widget, help). // Default: false
@@ -1443,6 +1506,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *                     testids?: bool|Param, // data-testid filters-collapse-toggle / filters-collapse-summary. // Default: false
  *                     morph?: bool|Param, // Add the <morph-icon> of assets/morphicons to the toggle. // Default: false
  *                 },
+ *                 sheet?: bool|Param, // 2.65: below 48rem the filters card folds behind a "Filters (n)" button that opens it in a native modal <dialog> bottom sheet (the filter_bar sheet: macros/filter_sheet.html.twig, runtime filter-sheet, appended to the scripts partial by itself). false = the 2.64 output. // Default: false
  *             },
  *         }>,
  *     },
