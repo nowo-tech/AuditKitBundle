@@ -21,7 +21,7 @@ use const FILTER_VALIDATE_BOOL;
  * builds this service, and {@see self::active()} normalises the value on every call (no static state, nothing cached
  * here). {@see self::assertSigned()} is the production guard: unsigned chain entries are refused when the kernel is
  * not in debug mode, unless `signing.allow_unsigned` is true. While the chain is inactive the DBAL redactor and
- * checkpoint writer call it only when they would write a chain entry (an empty chain never throws).
+ * checkpoint writer call it only when they would write a chain entry or delete a sealed row (an empty chain never throws).
  *
  * @since 2.4.0
  */
@@ -31,7 +31,7 @@ final readonly class SealActivation
         . 'checkpoint and redaction entries and head anchors would be unsigned, so anyone with write access to the database could forge them. '
         . 'Configure "sealing.signing.algorithm" (hmac-sha256 or ed25519) with "sealing.signing.key", or "sealing.signing.service"; '
         . 'or accept the risk with "sealing.signing.allow_unsigned: true" (warning only). '
-        . 'Switching the chain off with "sealing.active: false" does not lift this guard for erasure and deletes that would write a chain entry.';
+        . 'Switching the chain off with "sealing.active: false" does not lift this guard for erasure and deletes that could remove a sealed row.';
 
     /**
      * @param bool|int|string|null $active resolved value of `sealing.active` (a bool, or an env value such as "0" / "true")

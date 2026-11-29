@@ -25,9 +25,9 @@ use function strlen;
 /**
  * Since 2.3: DBAL checkpoint writer, under the seal lock. See docs/SEALING.md, "Checkpoints and pruning".
  *
- * Since 2.4.0 the production guard ({@see SealActivation::assertSigned()}) runs before the host delete when the chain
- * already has entries (the delete could remove a sealed row), and before an entry is appended; a delete on an empty
- * chain never throws.
+ * Since 2.4.0 the production guard ({@see SealActivation::assertSigned()}) runs before the host delete when a sealed row
+ * is still in the action log (the delete could remove it; since 2.4.1 a chain whose sealed rows are all gone, such as
+ * an empty one, does not trigger it), and before an entry is appended.
  *
  * @since 2.3.0
  */
@@ -57,8 +57,9 @@ final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterI
             $alreadyMissing = [];
             if ($delete !== null) {
                 $headSeq = $this->store->head($table->connection)->chainSeq;
-                if ($headSeq > 0) {
+                if ($this->hasLiveSealedRow($table)) {
                     // Production guard before the delete: it could remove a sealed row that must then be recorded.
+                    // Fails closed: the delete is opaque, so any sealed row still in the log counts as at risk.
                     $this->activation?->assertSigned();
                 }
                 // Rows missing before the delete were not removed by it: they stay unexcused.
@@ -97,6 +98,23 @@ final readonly class DbalAuditCheckpointWriter implements AuditCheckpointWriterI
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * Whether a sealed row is still in the action log, i.e. whether a delete could remove one (ZES-v-I2). Rows already
+     * missing or pruned cannot be removed again, so a chain whose sealed rows are all gone needs no guard. The seal
+     * lock is held, so no sealer adds a sealed row between this check and the delete.
+     */
+    private function hasLiveSealedRow(ActionLogTable $table): bool
+    {
+        $found = $table->connection->createQueryBuilder()
+            ->select('1')
+            ->from($this->store->schema()->sealTable())
+            ->where("kind = 'row' AND EXISTS (SELECT 1 FROM " . $table->table . ' l WHERE l.' . $table->idColumn . ' = action_log_id)')
+            ->setMaxResults(1)
+            ->fetchOne();
+
+        return $found !== false;
     }
 
     /**

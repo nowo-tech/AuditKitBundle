@@ -178,7 +178,7 @@ final class Configuration implements ConfigurationInterface
                             ->defaultFalse()
                         ->end()
                         ->booleanNode('active')
-                            ->info('Since 2.4.0: runtime switch while "enabled" is on; env-capable ("%env(bool:AUDIT_SEAL_ACTIVE)%"). While false nothing is sealed, verified or anchored, checkpoint() only runs the delete, and redaction still marks sealed rows and appends its entry. See docs/SEALING.md.')
+                            ->info('Since 2.4.0: runtime switch while "enabled" is on; env-capable ("%env(bool:AUDIT_SEAL_ACTIVE)%"). While false nothing is sealed, verified or anchored, a checkpoint() with a delete goes through the database writer under the seal lock and records the sealed rows it removes (one without a delete does nothing), and redaction still marks sealed rows and appends its entry. See docs/SEALING.md.')
                             ->defaultTrue()
                         ->end()
                         ->scalarNode('table_prefix')
