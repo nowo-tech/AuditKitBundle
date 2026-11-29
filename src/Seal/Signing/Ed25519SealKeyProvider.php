@@ -17,6 +17,11 @@ use function sodium_crypto_sign_seed_keypair;
 use function sodium_crypto_sign_verify_detached;
 use function strlen;
 
+use const SODIUM_CRYPTO_SIGN_BYTES;
+use const SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES;
+use const SODIUM_CRYPTO_SIGN_SECRETKEYBYTES;
+use const SODIUM_CRYPTO_SIGN_SEEDBYTES;
+
 /**
  * Since 2.3: Ed25519 anchor signatures (ext-sodium). Anyone with {@see self::publicKey()} can check an anchor with
  * {@see self::verifyWithPublicKey()}, without the secret key.
@@ -32,7 +37,8 @@ final readonly class Ed25519SealKeyProvider implements AuditSealKeyProviderInter
     private string $secretKey;
 
     public function __construct(
-        #[SensitiveParameter] string $base64SecretKey,
+        #[SensitiveParameter]
+        string $base64SecretKey,
         private string $keyId = 'default',
     ) {
         if (!function_exists('sodium_crypto_sign_detached')) {

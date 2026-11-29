@@ -7,6 +7,9 @@ namespace Nowo\AuditKitBundle\Seal;
 use DateTimeImmutable;
 use DateTimeInterface;
 
+use const JSON_THROW_ON_ERROR;
+use const JSON_UNESCAPED_SLASHES;
+
 /**
  * Since 2.3: a head anchor, handed to the host as data (store it outside the database, e.g. next to the backups).
  *

@@ -24,7 +24,8 @@ final readonly class HmacSealKeyProvider implements AuditSealKeyProviderInterfac
     public const MIN_SECRET_BYTES = 32;
 
     public function __construct(
-        #[SensitiveParameter] private string $secret,
+        #[SensitiveParameter]
+        private string $secret,
         private string $keyId = 'default',
     ) {
         if (strlen($secret) < self::MIN_SECRET_BYTES) {

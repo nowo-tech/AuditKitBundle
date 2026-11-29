@@ -22,8 +22,4 @@ final class SealAlgorithm
 
     /** Log message written by the head anchor. */
     public const HEAD_LOG_MESSAGE = 'audit.chain.head';
-
-    private function __construct()
-    {
-    }
 }

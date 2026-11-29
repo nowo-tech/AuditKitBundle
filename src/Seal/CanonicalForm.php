@@ -15,6 +15,12 @@ use function json_encode;
 use function ksort;
 use function strlen;
 
+use const JSON_PRESERVE_ZERO_FRACTION;
+use const JSON_THROW_ON_ERROR;
+use const JSON_UNESCAPED_SLASHES;
+use const JSON_UNESCAPED_UNICODE;
+use const SORT_STRING;
+
 /**
  * Since 2.3: canonical form `v1` of a sealed row (see docs/SEALING.md). Pure functions, no state.
  *
@@ -33,10 +39,6 @@ final class CanonicalForm
 {
     /** Name of the canonical entry that carries the top-level keys of a JSON field (`changes#keys`). */
     public const KEYS_SUFFIX = '#keys';
-
-    private function __construct()
-    {
-    }
 
     /**
      * @param array<string, string|null> $fields

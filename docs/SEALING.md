@@ -2,6 +2,12 @@
 
 Since 2.3.0. Opt-in (`nowo_audit_kit.sealing.enabled: true`, needs `action_log.entity_class` and `symfony/lock`).
 
+While `sealing.enabled` is `false` every port below is still registered and resolves to the no-op
+`Nowo\AuditKitBundle\Seal\NullAuditChain`: the chain is empty, `AuditChainReaderInterface::enabled()` is `false`,
+verification is an empty successful run, `checkpoint()` only runs your delete and returns `null`, redaction redacts
+nothing, `anchor()` returns an unsigned genesis anchor without storing it. Inject the ports without nullables or
+service locators. No table, command, Messenger handler or schema listener is registered then.
+
 ## Table of contents
 
 - [How it works](#how-it-works)
@@ -100,23 +106,29 @@ Actor and subject are personal because their columns are `ON DELETE SET NULL`: d
 
 `nowo:audit-kit:seal [--limit=<n>]` or `AuditSealerInterface::seal()` (Messenger: dispatch `SealAuditChainMessage`).
 
-- One run at a time: the run takes the `nowo_audit_kit.seal` lock without waiting; a busy lock returns at once
+- One run at a time: the run takes the seal lock without waiting; a busy lock returns at once
   (`SealRunResult::$locked`, exit code 0).
 - Candidates: log rows without a seal row, with an id above `sealing.start_after_id` (null: every row, so rows written
   before 2.3 are sealed first, oldest id first) and above *highest sealed id − `lookback_ids`*, older than
   `settle_seconds`, in id order. Rows committed late (out of id order) inside the look-back window are still sealed;
   their chain position is the seal order.
-- Each batch (`batch_size`, default 500) is one SELECT and one multi-row INSERT in a transaction. 10 000 rows seal in
-  well under 10 s.
+- Each batch (`batch_size`, default 500) runs in one transaction: the candidate ids, a locking re-read of those rows
+  (`SELECT … FOR UPDATE SKIP LOCKED` on PostgreSQL, MySQL 8 and MariaDB 10.6+; `FOR UPDATE` on older MySQL /
+  MariaDB; none on SQLite), then one multi-row INSERT. A row that another transaction holds — typically an eraser
+  rewriting its personal fields — is skipped and sealed by a later run with its new values, never with the old ones.
+  10 000 rows seal in well under 10 s.
 
 ## Verification
 
 `nowo:audit-kit:verify [--from=<seq>] [--limit=<n>]` or `AuditChainVerifierInterface::verify()` (Messenger:
 `VerifyAuditChainMessage`). Exit code 1 and the first broken `chain_seq` on a break, 0 otherwise.
 
-Starts after the latest checkpoint (its `head_hash` is the expected `prev_hash`), or at `--from`. Reads keyset batches
-of `verify_batch_size` seal rows joined to their log rows: constant memory (1 000 000 rows in a few minutes). For each
-row, in this order:
+Starts after the latest checkpoint (its `head_hash` is the expected `prev_hash`), or at `--from`. `--from=1`
+(`verify(fromSeq: 1)`) walks the whole chain from genesis: log rows missing up to the latest checkpoint are accepted
+(they were pruned under a checkpoint), anything else is checked. Reads keyset batches of `verify_batch_size` seal rows
+joined to their log rows, so memory stays constant whatever the length; about 1 000 000 rows take a few minutes
+(10 000 rows verify in well under a second in the test suite). The upper bound is the head when the run starts. For
+each row, in this order:
 
 | Check | Reason |
 |-------|--------|
@@ -137,19 +149,24 @@ takes the seal lock (waiting up to `lock_wait_seconds`, then `SealLockedExceptio
 at the current head, runs `$delete` while still holding the lock, then releases it. No row can be sealed between the
 checkpoint and the delete. Verification starts after the latest checkpoint and accepts missing log rows up to it.
 
-`nowo:audit-kit:action-log:purge` does this itself when sealing is enabled (reason `retention_purge`). Every other code
-path that deletes action log rows must go through `checkpoint()`:
+`$delete` returns the number of rows it deleted: `0` removes the checkpoint again and `checkpoint()` returns `null`, so
+a nightly purge that finds nothing to delete does not move the verification start. Without `$delete` (or when it
+returns anything but an int) the checkpoint stays.
+
+`nowo:audit-kit:action-log:purge` does this itself (reason `retention_purge`). Every other code path that deletes action
+log rows must go through `checkpoint()`:
 
 ```php
-$checkpoints->checkpoint('project_history_clear', $user->getId(), static function () use ($repository, $project): void {
-    $repository->deleteForScope($project->getUuid());
-});
+$checkpoints->checkpoint('project_history_clear', $user->getId(), static fn (): int => $repository->deleteForScope($project->getUuid()));
 ```
 
 ## Erasure (redaction)
 
 `AuditRedactorInterface::redact(list<int> $actionLogIds)`: rewrite the personal fields first (DQL / DBAL update), then
-name the rows. The kit sets `row_salt = NULL` and `redacted_at` in one statement per batch. Verification then trusts the
+name the rows. The kit sets `row_salt = NULL` and `redacted_at` in one statement per batch of 500, holding the seal lock
+(waiting up to `lock_wait_seconds`, then `SealLockedException`, `CONFLICT_001`, nothing written). Together with the
+sealer's locking read this closes the race where a batch read before the rewrite would be committed after the
+redaction with the old values' digest and a salt. Verification then trusts the
 stored `pii_digest` of redacted rows; without the salt the digest can no longer be brute-forced back to an e-mail or
 an IP. `redactInvolving($userId)` redacts every sealed row whose actor or subject is that user. Rows not sealed yet need
 nothing.
@@ -175,9 +192,9 @@ Signing (`sealing.signing`): `hmac-sha256` (shared secret ≥ 32 bytes), `ed2551
 |------|-----|
 | `AuditSealerInterface::seal(?int $limit)` → `SealRunResult` | seal pending rows |
 | `AuditChainVerifierInterface::verify(?int $fromSeq, ?int $limit, ?callable $progress)` → `VerificationResult` | verify |
-| `AuditCheckpointWriterInterface::checkpoint($reason, $actor, $delete)` → `AuditCheckpoint` | before deleting rows |
+| `AuditCheckpointWriterInterface::checkpoint($reason, $actor, $delete)` → `?AuditCheckpoint` | before deleting rows (null when nothing was deleted) |
 | `AuditRedactorInterface::redact(array $ids)` / `redactInvolving($userId)` → `int` | erasure |
-| `AuditChainReaderInterface` | `head()`, `unsealedCount()`, `sealOf($id)`, `latestCheckpoint()`, `checkpoints($limit)`, `latestAnchor()` |
+| `AuditChainReaderInterface` | `enabled()`, `head()`, `unsealedCount()`, `sealOf($id)`, `latestCheckpoint()`, `checkpoints($limit)`, `latestAnchor()` |
 | `AuditChainAnchorInterface::anchor(bool $force)` → `ChainAnchor` | daily anchor |
 | `AuditSealKeyProviderInterface` | host signing port |
 
@@ -187,7 +204,10 @@ Commands: `nowo:audit-kit:seal`, `nowo:audit-kit:verify`, `nowo:audit-kit:anchor
 
 ## Concurrency and worker mode
 
-- One sealer at a time (Symfony Lock; use a store shared by all servers). `chain_seq` is the primary key and
+- **One lock key** (`sealing.lock_key`, default `nowo_audit_kit.seal.<table_prefix>`) from one factory
+  (`sealing.lock_factory`, default `lock.factory`) is used by `seal()`, `checkpoint()`, `redact()` and
+  `redactInvolving()`. The sealer never waits for it; the other three wait up to `lock_wait_seconds`. Use a store shared
+  by every server (e.g. Redis) in production; flock or an in-memory store is enough for tests. `chain_seq` is the primary key and
   `action_log_id` is unique, so two sealers that do not share a lock store cannot both commit the same position: the
   second batch rolls back and the command exits 75 (`CONFLICT_001`, nothing written by that batch; earlier batches of
   the run stay, `CONFLICT_002`).

@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.3.0](#to-230)
 - [To 2.2.0](#to-220)
 - [To 2.1.0](#to-210)
 - [To 2.0.0](#to-200)
@@ -64,6 +65,31 @@
   - [1.0.0](#100)
 
 ## Unreleased
+
+## To 2.3.0
+
+From **2.2.x**:
+
+```bash
+composer update nowo-tech/audit-kit-bundle
+```
+
+Additive: nothing changes until you opt in. To seal the action log (see [SEALING.md](SEALING.md)):
+
+1. `composer require symfony/lock` and set `nowo_audit_kit.sealing.enabled: true` (point `sealing.lock_factory` at a
+   store shared by all servers when more than one host runs the sealer).
+2. Review `sealing.fields`: list your own extra columns in `plain` or `personal`; anything that erasure or an
+   `ON DELETE SET NULL` rewrites must not be `plain`.
+3. Generate and run a migration (`doctrine:migrations:diff`): it adds `nowo_audit_seal`, `nowo_audit_checkpoint` and
+   `nowo_audit_anchor` (prefix configurable).
+4. Schedule `nowo:audit-kit:seal` every minute, `nowo:audit-kit:verify` nightly and `nowo:audit-kit:anchor` daily. The
+   first runs seal the existing rows, oldest first (set `sealing.start_after_id` to start after a given id instead).
+5. Route every delete of action log rows through `AuditCheckpointWriterInterface::checkpoint()` (the bundle's purge
+   command does it itself), and call `AuditRedactorInterface::redact()` / `redactInvolving()` after erasing personal
+   fields or before deleting a user.
+
+The chain ports are registered also while sealing is off (no-op `NullAuditChain`). `PurgeActionLogCommand` gained an
+optional last constructor argument (`$checkpoints`); hosts that construct it themselves need no change.
 
 ## To 2.2.0
 

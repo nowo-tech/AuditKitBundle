@@ -58,6 +58,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Tamper-evident hash chain over the action log (opt-in, `nowo_audit_kit.sealing`), see [SEALING.md](SEALING.md):
+  - `nowo:audit-kit:seal` / `AuditSealerInterface`: seals unsealed rows in id order under one lock (Symfony Lock, configurable factory and key), batches of 500 in a transaction with a locking read that skips rows other transactions hold; never waits; `SealAuditChainMessage`.
+  - Canonical form `v1` (`CanonicalForm`): `row_hash = SHA-256(prev_hash ‖ canonical row)`, personal fields only through `pii_digest = HMAC-SHA-256(row_salt, fields)`; configurable plain / keys / personal properties per action log class; actor and subject are personal by default (`ON DELETE SET NULL`).
+  - `nowo:audit-kit:verify [--from] [--limit]` / `AuditChainVerifierInterface`: keyset walk in constant memory from the latest checkpoint (or from genesis with `--from=1`), exit 1 naming the first broken `chain_seq`; `VerificationResult` with `firstBroken {chainSeq, actionLogId, reason}`; `AuditChainVerifiedEvent`, `AuditChainBrokenEvent`; `VerifyAuditChainMessage`.
+  - `AuditCheckpointWriterInterface::checkpoint($reason, $actor, $delete)`: checkpoint at the head and the delete under the seal lock (no checkpoint when nothing was deleted); `nowo:audit-kit:action-log:purge` uses it.
+  - `AuditRedactorInterface::redact(list<int>)` / `redactInvolving($userId)`: drop the row salt and stamp `redacted_at`, under the seal lock.
+  - `AuditChainReaderInterface` (head, unsealed count, seal of a row, checkpoints, latest anchor) and `AuditChainAnchorInterface` / `nowo:audit-kit:anchor`: daily head anchor returned as data, logged as `audit.chain.head`, signed with HMAC-SHA-256 or Ed25519 (`AuditSealKeyProviderInterface`), `AuditChainAnchoredEvent`.
+  - Tables `<prefix>seal`, `<prefix>checkpoint`, `<prefix>anchor` (DBAL, added to the generated schema; `SealSchema`).
+  - While sealing is off every port resolves to the no-op `NullAuditChain`.
+
 ### Documentation
 
 - The correlation options that apply only with the bundle's provider (`inbound_headers`, `inbound_trusted_proxies_only`, `response_header_paths`, `messenger_child_ids`) are now marked as having no effect with a host provider, in USAGE and UPGRADING.

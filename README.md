@@ -105,6 +105,7 @@ make release-check
 - [Changelog](docs/CHANGELOG.md)
 - [Upgrading](docs/UPGRADING.md)
 - [Concurrency (REQ-RUNTIME-003)](docs/CONCURRENCY.md)
+- [Hash chain (tamper-evident action log)](docs/SEALING.md)
 - [Release](docs/RELEASE.md)
 - [Security](docs/SECURITY.md)
 - [Engram](docs/ENGRAM.md)
