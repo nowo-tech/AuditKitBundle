@@ -53,14 +53,16 @@ final class SealTestKernel extends Kernel
      * @param bool $withActionLog false configures no action log entity
      * @param string|null $databaseUrl a real database (Database suite) instead of in-memory SQLite
      * @param bool $debug kernel.debug (false: the production guard of an unsigned chain applies)
+     * @param array<string, string> $parameters container parameters a host defines (for example `env(AUDIT_SEAL_ACTIVE)`)
      */
     public function __construct(
         private readonly array $sealing = [],
         private readonly bool $withActionLog = true,
         private readonly ?string $databaseUrl = null,
         bool $debug = false,
+        private readonly array $parameters = [],
     ) {
-        parent::__construct('seal' . substr(md5(serialize([$sealing, $withActionLog, $databaseUrl, $debug])), 0, 10), $debug);
+        parent::__construct('seal' . substr(md5(serialize([$sealing, $withActionLog, $databaseUrl, $debug, $parameters])), 0, 10), $debug);
     }
 
     public function registerBundles(): iterable
@@ -87,6 +89,9 @@ final class SealTestKernel extends Kernel
 
     protected function configureContainer(ContainerBuilder $container): void
     {
+        foreach ($this->parameters as $name => $value) {
+            $container->setParameter($name, $value);
+        }
         $container->loadFromExtension('framework', [
             'secret'               => 'test',
             'test'                 => true,

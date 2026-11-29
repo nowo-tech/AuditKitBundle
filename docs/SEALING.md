@@ -377,12 +377,13 @@ explanation of how to configure a key:
 - `redact()` / `redactInvolving()`, active or not, **only when** the redaction would append an entry (at least one
   sealed row to mark). The check runs inside the redaction transaction, so a refused redaction rolls its marks back.
   An erasure that marks no sealed row (an empty seal table, rows not sealed yet) never throws;
-- `checkpoint()` with a delete while inactive, **before** the delete runs, only when the chain already has entries
-  (the delete could remove a sealed row). On an empty seal table the delete runs and nothing is written.
+- `checkpoint()` with a delete while inactive, **before** the delete runs, only when a sealed row is still in the action
+  log (since 2.4.1; the delete could remove it, and it is opaque, so any such row counts). When every sealed row is
+  already gone from the log, or the seal table is empty, the delete runs and nothing is written.
 
 The commands, the Messenger handlers and the purge command fail with it too. The reader never throws, and an inactive
 chain's no-op calls do not either. Switching the chain off (`sealing.active: false`) is **not** a way out: erasure and
-deletes stay guarded whenever they could write a chain entry. The ways out are a key, a `signing.service`, or `sealing.signing.allow_unsigned: true`, which keeps the 2.3.0
+deletes stay guarded whenever they could write a chain entry or remove a sealed row. The ways out are a key, a `signing.service`, or `sealing.signing.allow_unsigned: true`, which keeps the 2.3.0
 behaviour (every verification run logs `audit.chain.unsigned`). With `kernel.debug` true (dev, test) nothing changes.
 
 The inputs of the guard (`signing`, `allow_unsigned`, `kernel.debug`) are fixed when the container is compiled, but

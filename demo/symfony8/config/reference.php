@@ -1281,7 +1281,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *     },
  *     sealing?: array{ // Since 2.3: tamper-evident hash chain over the action log (needs action_log.entity_class and symfony/lock). Off by default. See docs/SEALING.md.
  *         enabled?: bool|Param, // Compile-time switch: register the sealer, verifier, checkpoint writer, redactor, reader, anchor and their commands, and add the chain tables to the generated schema. Must be a literal boolean: use "active" to switch the chain with an env var. // Default: false
- *         active?: bool|Param, // Since 2.4.0: runtime switch while "enabled" is on; env-capable ("%env(bool:AUDIT_SEAL_ACTIVE)%"). While false nothing is sealed, verified or anchored, checkpoint() only runs the delete, and redaction still marks sealed rows and appends its entry. See docs/SEALING.md. // Default: true
+ *         active?: bool|Param, // Since 2.4.0: runtime switch while "enabled" is on; env-capable ("%env(bool:AUDIT_SEAL_ACTIVE)%"). While false nothing is sealed, verified or anchored, a checkpoint() with a delete goes through the database writer under the seal lock and records the sealed rows it removes (one without a delete does nothing), and redaction still marks sealed rows and appends its entry. See docs/SEALING.md. // Default: true
  *         table_prefix?: scalar|Param|null, // Prefix of the chain tables (<prefix>seal, <prefix>checkpoint, <prefix>anchor). // Default: "nowo_audit_"
  *         batch_size?: int|Param, // Rows sealed per batch (one SELECT and one multi-row INSERT in a transaction). // Default: 500
  *         settle_seconds?: int|Param, // Rows younger than this (created_at) are left for the next run, so rows of transactions still open are not skipped. // Default: 2

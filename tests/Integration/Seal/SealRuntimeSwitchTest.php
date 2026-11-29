@@ -165,6 +165,23 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         self::assertFalse($this->reader()->enabled());
     }
 
+    /** ZES-v-I3: a host that defines `env(AUDIT_SEAL_ACTIVE)` wins over the bundle default ("true"). */
+    public function testAHostDefinedEnvDefaultOverridesTheBundleDefault(): void
+    {
+        unset($_SERVER['AUDIT_SEAL_ACTIVE']);
+        self::assertFalse(getenv('AUDIT_SEAL_ACTIVE'));
+        $this->boot(['active' => '%env(bool:AUDIT_SEAL_ACTIVE)%'], false, [NowoAuditKitExtension::SEAL_ACTIVE_ENV_DEFAULT => 'false']);
+
+        self::assertSame('false', $this->kernel->getContainer()->getParameter(NowoAuditKitExtension::SEAL_ACTIVE_ENV_DEFAULT));
+        self::assertFalse($this->reader()->enabled());
+        $this->kernel->shutdown();
+
+        // A real environment variable still beats both defaults.
+        $_SERVER['AUDIT_SEAL_ACTIVE'] = 'true';
+        $this->boot(['active' => '%env(bool:AUDIT_SEAL_ACTIVE)%'], false, [NowoAuditKitExtension::SEAL_ACTIVE_ENV_DEFAULT => 'false']);
+        self::assertTrue($this->reader()->enabled());
+    }
+
     public function testActiveFromAnEnvVar(): void
     {
         $_SERVER[self::ENV] = 'true';
@@ -341,6 +358,47 @@ final class SealRuntimeSwitchTest extends SealKernelTestCase
         }
         self::assertCount(1, $deletes, 'The host delete never runs before the guard.');
         self::assertSame(['row'], $this->kinds());
+    }
+
+    /** ZES-v-I2: inactive, unsigned, production: a chain whose sealed rows are all gone from the log does not hold a purge back. */
+    public function testUnsignedInactiveChainAllowsADeleteThatCannotRemoveASealedRow(): void
+    {
+        $this->boot(['active' => false, 'signing' => ['allow_unsigned' => false]]);
+        $sealed = $this->log(1, $this->user('alice'));
+        self::assertSame(1, $this->dbalSealer()->seal()->sealed);
+        // The sealed row leaves the log by another path (a host purge with the guard off, a manual delete).
+        $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$sealed[0]]);
+        $fresh = $this->log(2, $this->user('bob'));
+
+        $delete = fn (): int => (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$fresh[0]]);
+        self::assertNull($this->checkpoints()->checkpoint('x', null, $delete), 'Nothing sealed was removed: no entry, no refusal.');
+        self::assertSame(['row'], $this->kinds());
+        self::assertSame(1, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM kernel_action_log'), 'The unsealed row went.');
+    }
+
+    /** ZES-v-I2: with a sealed row still in the log the same purge is refused before it runs (fails closed). */
+    public function testUnsignedInactiveChainRefusesADeleteWhileASealedRowIsStillInTheLog(): void
+    {
+        $this->boot(['active' => false, 'signing' => ['allow_unsigned' => false]]);
+        $alice = $this->user('alice');
+        $this->log(1, $alice);
+        self::assertSame(1, $this->dbalSealer()->seal()->sealed);
+        $fresh = $this->log(1, $alice);
+
+        /** @var ArrayObject<int, bool> $ran */
+        $ran = new ArrayObject();
+        try {
+            $this->checkpoints()->checkpoint('x', null, function () use ($ran, $fresh): int {
+                $ran->append(true);
+
+                return (int) $this->connection->executeStatement('DELETE FROM kernel_action_log WHERE id = ?', [$fresh[0]]);
+            });
+            self::fail('SealNotReadyException expected');
+        } catch (SealNotReadyException $e) {
+            self::assertSame(SealActivation::UNSIGNED_IN_PRODUCTION, $e->getMessage());
+        }
+        self::assertCount(0, $ran, 'The host delete never runs.');
+        self::assertSame(2, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM kernel_action_log'));
     }
 
     public function testEnabledFromAnEnvVarIsAContainerError(): void

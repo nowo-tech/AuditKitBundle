@@ -60,6 +60,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- ZES-v-I2: while inactive, the production guard of an unsigned chain refused a `checkpoint()` with a delete (and the purge) whenever the chain had entries. It now fires only when a sealed row is still in the action log, i.e. when the delete could remove one (it fails closed: the delete is opaque, so any such row counts). A chain whose sealed rows are all gone no longer holds back retention.
+
+### Changed
+
+- ZES-v-I1: the `sealing.active` help text (`config:dump-reference`) said "checkpoint() only runs the delete"; it now says that a checkpoint with a delete goes through the database writer under the seal lock and is recorded.
+
+### Tests
+
+- ZES-v-I3: a host-defined `env(AUDIT_SEAL_ACTIVE)` parameter overrides the bundle default.
+
 ## [2.4.0] - 2026-11-29
 
 ### Added
