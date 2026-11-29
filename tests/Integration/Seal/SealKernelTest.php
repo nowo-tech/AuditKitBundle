@@ -47,6 +47,7 @@ use Nowo\AuditKitBundle\Tests\Integration\Kernel\Entity\KernelActionLog;
 use Nowo\AuditKitBundle\Tests\Integration\Kernel\Entity\KernelUser;
 use Nowo\AuditKitBundle\Tests\Support\LockFailures;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
 use ReflectionMethod;
 use RuntimeException;
 use stdClass;
@@ -667,12 +668,13 @@ final class SealKernelTest extends TestCase
     public function testLockingReadPerPlatform(): void
     {
         $method = new ReflectionMethod(DbalAuditSealer::class, 'lockingClause');
+        $sealer = (new ReflectionClass(DbalAuditSealer::class))->newInstanceWithoutConstructor();
 
-        self::assertSame(' FOR UPDATE SKIP LOCKED', $method->invoke(null, new PostgreSQLPlatform()));
-        self::assertSame(' FOR UPDATE SKIP LOCKED', $method->invoke(null, new MySQL80Platform()));
-        self::assertSame(' FOR UPDATE SKIP LOCKED', $method->invoke(null, new MariaDB1060Platform()));
-        self::assertSame(' FOR UPDATE', $method->invoke(null, new MySQLPlatform()));
-        self::assertSame('', $method->invoke(null, new SQLitePlatform()));
+        self::assertSame(' FOR UPDATE SKIP LOCKED', $method->invoke($sealer, new PostgreSQLPlatform()));
+        self::assertSame(' FOR UPDATE SKIP LOCKED', $method->invoke($sealer, new MySQL80Platform()));
+        self::assertSame(' FOR UPDATE SKIP LOCKED', $method->invoke($sealer, new MariaDB1060Platform()));
+        self::assertSame(' FOR UPDATE', $method->invoke($sealer, new MySQLPlatform()));
+        self::assertSame('', $method->invoke($sealer, new SQLitePlatform()));
     }
 
     public function testSchemaToolCreatesTheChainTables(): void
