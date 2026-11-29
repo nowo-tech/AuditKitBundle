@@ -61,6 +61,9 @@ nowo_audit_kit:
     sealing:
         enabled: true
         active: '%env(bool:AUDIT_SEAL_ACTIVE)%'
+
+parameters:
+    env(AUDIT_SEAL_ACTIVE): 'true'   # default when the variable is not set
 ```
 
 The ports resolve to `Nowo\AuditKitBundle\Seal\SwitchableAuditChain`, which asks the switch on **every call** (no
