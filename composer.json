@@ -60,6 +60,7 @@
         "friendsofphp/php-cs-fixer": "^3.0",
         "igor-php/igor-php": "^0.10.0 || ^0.11.0 || ^0.12.0",
         "monolog/monolog": "^3.0",
+        "nowo-tech/instance-settings-bundle": "^1.25",
         "nowo-tech/phpstan-frankenphp": "^1.0",
         "phpstan/extension-installer": "^1.0",
         "phpstan/phpstan": "^2.0",
@@ -75,7 +76,11 @@
         "symfony/yaml": "^7.4 || ^8.0",
         "twig/twig": "^3.12"
     },
+    "conflict": {
+        "nowo-tech/instance-settings-bundle": "<1.25"
+    },
     "suggest": {
+        "nowo-tech/instance-settings-bundle": "Serve the action log purge retention from the database (runtime_settings.source: instance_settings, REQ-RUNTIME-004)",
         "monolog/monolog": "Adds correlation_id / caused_by to every log record (CorrelationLogProcessor)",
         "nowo-tech/migrations-kit-bundle": "Runs nowo:migrations:check-key-collations, which asserts the declared action log id columns against the live schema (REQ-SEC-006)",
         "nowo-tech/ui-kit-bundle": "Styles the action log timeline partial (nowo-ui-* classes).",

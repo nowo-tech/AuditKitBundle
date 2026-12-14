@@ -4,3 +4,10 @@ nowo_audit_kit:
         by: 'par %name%'
         by_system: 'par le système'
         subject: 'concernant %name%'
+settings:
+    audit_kit:
+        label: "Paramètres d'exécution d'Audit Kit"
+        intro: "Rétention et taille de lot de la purge du journal d'actions. Laissez un champ vide pour utiliser la configuration du bundle. Une rétention invalide arrête la purge."
+        purge_older_than_days: "Conserver les lignes du journal d'actions (jours, 1–36500)"
+        purge_older_than_days_help: "Utilisé par nowo:audit-kit:action-log:purge sans --older-than-days."
+        purge_batch_size: "Lignes supprimées par lot (1–100000)"

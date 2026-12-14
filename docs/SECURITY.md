@@ -51,6 +51,11 @@ No public HTTP controllers, Messenger handlers, or subprocesses ship in this pac
 - **Doctrine reference**: prefers `EntityManager::getReference` by identifier; on failure logs a warning and uses the token user instance.
 - **Clock injection**: timestamps via `Psr\Clock\ClockInterface` (testable; no ambient `time()`).
 - **No secrets in package**: recipe templates use placeholders only.
+- **Runtime settings (2.5, REQ-RUNTIME-004)**: only the purge retention and batch size may come from the database. The
+  retention deletes data and fails closed (an invalid value or an unreadable store stops the purge; the log carries the
+  exception class, never a value). The batch size is clamped. Env-only, never from the database: `runtime_settings.source`,
+  `action_log.purge.actions` (the scope of the deletion) and `action_log.scope_context_key`. The bundle owns no secret
+  and makes no outbound request.
 
 ## Secrets & cryptography
 

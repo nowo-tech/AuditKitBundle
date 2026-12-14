@@ -57,15 +57,23 @@ use Nowo\AuditKitBundle\Seal\SealSchema;
 use Nowo\AuditKitBundle\Seal\Signing\Ed25519SealKeyProvider;
 use Nowo\AuditKitBundle\Seal\Signing\HmacSealKeyProvider;
 use Nowo\AuditKitBundle\Seal\SwitchableAuditChain;
+use Nowo\AuditKitBundle\Settings\AuditKitConfigProviderInterface;
+use Nowo\AuditKitBundle\Settings\AuditKitRuntimeSettingsSection;
+use Nowo\AuditKitBundle\Settings\ConfiguredAuditKitConfigProvider;
+use Nowo\AuditKitBundle\Settings\InstanceSettingsAuditKitConfigProvider;
 use Nowo\AuditKitBundle\Timeline\TimelineMerger;
 use Nowo\AuditKitBundle\Timeline\TimelineSourceInterface;
 use Nowo\CorrelationContract\CorrelationIdProviderInterface;
 use Nowo\CorrelationContract\NullCorrelationIdProvider;
+use Nowo\InstanceSettingsBundle\NowoInstanceSettingsBundle;
+use Nowo\InstanceSettingsBundle\Settings\InstanceSettingsInterface;
 use Psr\Clock\ClockInterface;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\FileLocator;
 use Symfony\Component\DependencyInjection\Argument\TaggedIteratorArgument;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\ContainerInterface;
+use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Extension\Extension;
 use Symfony\Component\DependencyInjection\Extension\PrependExtensionInterface;
 use Symfony\Component\DependencyInjection\Loader\YamlFileLoader;
@@ -90,6 +98,14 @@ use function sprintf;
 /** Loads bundle parameters and services from processed configuration. */
 final class NowoAuditKitExtension extends Extension implements PrependExtensionInterface
 {
+    /**
+     * @param string $instanceSettingsInterface InstanceSettings interface (overridable in tests)
+     */
+    public function __construct(
+        private readonly string $instanceSettingsInterface = InstanceSettingsInterface::class,
+    ) {
+    }
+
     /** Doctrine mapping name registered for {@see AbstractActionLog}. */
     public const ACTION_LOG_MAPPING = 'NowoAuditKitActionLog';
 
@@ -208,6 +224,7 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
                 ->setArgument('$blameIdResolver', new Reference(BlameIdResolverInterface::class));
         }
 
+        $this->registerConfigProvider($container, $config['runtime_settings']['source'], $config['action_log']['purge']);
         $this->loadActionLog($config['action_log'], $container);
         $this->registerExactKeyColumns($container);
         $this->loadChanges($config['action_log']['changes'], $container);
@@ -296,6 +313,36 @@ final class NowoAuditKitExtension extends Extension implements PrependExtensionI
     public static function actionLogXmlMappingDir(): string
     {
         return __DIR__ . '/../Resources/config/doctrine/action_log';
+    }
+
+    /**
+     * 2.5 (REQ-RUNTIME-004): the settings port. {@see ConfiguredAuditKitConfigProvider} reads the processed
+     * configuration (an `%env()%` value is resolved at runtime, never decided here); with
+     * `runtime_settings.source: instance_settings` the Instance Settings provider and its `audit_kit` section are
+     * registered on top of it. The alias is set here, so a host alias in its own services wins.
+     *
+     * @param array{older_than_days: int, batch_size: int} $purge
+     */
+    private function registerConfigProvider(ContainerBuilder $container, string $source, array $purge): void
+    {
+        $container->setDefinition(ConfiguredAuditKitConfigProvider::class, new Definition(ConfiguredAuditKitConfigProvider::class, [
+            $purge['older_than_days'],
+            $purge['batch_size'],
+        ]));
+        $default = ConfiguredAuditKitConfigProvider::class;
+        if ($source === 'instance_settings') {
+            if (!interface_exists($this->instanceSettingsInterface)) {
+                throw new InvalidConfigurationException('nowo_audit_kit.runtime_settings.source is "instance_settings", but nowo-tech/instance-settings-bundle is not installed. Install and enable it, or use source "config".');
+            }
+            $container->setDefinition(InstanceSettingsAuditKitConfigProvider::class, new Definition(InstanceSettingsAuditKitConfigProvider::class, [
+                new Reference(InstanceSettingsInterface::class),
+                new Reference(ConfiguredAuditKitConfigProvider::class),
+                new Reference('logger', ContainerInterface::NULL_ON_INVALID_REFERENCE),
+            ]));
+            $container->setDefinition(AuditKitRuntimeSettingsSection::class, (new Definition(AuditKitRuntimeSettingsSection::class))->addTag(NowoInstanceSettingsBundle::SECTION_TAG));
+            $default = InstanceSettingsAuditKitConfigProvider::class;
+        }
+        $container->setAlias(AuditKitConfigProviderInterface::class, $default)->setPublic(true);
     }
 
     /**

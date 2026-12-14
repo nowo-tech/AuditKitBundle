@@ -11,6 +11,8 @@ use Nowo\AuditKitBundle\ActionLog\AbstractIdActionLog;
 use Nowo\AuditKitBundle\ActionLog\ActionLogRepository;
 use Nowo\AuditKitBundle\Seal\AuditCheckpointWriterInterface;
 use Nowo\AuditKitBundle\Seal\SealLockedException;
+use Nowo\AuditKitBundle\Settings\AuditKitConfig;
+use Nowo\AuditKitBundle\Settings\AuditKitConfigProviderInterface;
 use Nowo\TransactionDoctrine\ConflictCode;
 use Nowo\TransactionDoctrine\WriteUnit\ConcurrencyConflict;
 use Psr\Clock\ClockInterface;
@@ -53,6 +55,7 @@ final class PurgeActionLogCommand extends Command
         private readonly int $batchSize = ActionLogRepository::DEFAULT_BATCH_SIZE,
         private readonly ?ClockInterface $clock = null,
         private readonly ?AuditCheckpointWriterInterface $checkpoints = null,
+        private readonly ?AuditKitConfigProviderInterface $settings = null,
     ) {
         parent::__construct();
     }
@@ -60,17 +63,27 @@ final class PurgeActionLogCommand extends Command
     protected function configure(): void
     {
         $this
-            ->addOption('older-than-days', null, InputOption::VALUE_REQUIRED, 'Keep rows from the last N days', (string) $this->defaultDays)
+            ->addOption('older-than-days', null, InputOption::VALUE_REQUIRED, 'Keep rows from the last N days (default: the configured retention, read on every run)')
             ->addOption('action', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Action to purge (repeatable); defaults to the configured purge actions')
             ->addOption('all-actions', null, InputOption::VALUE_NONE, 'Purge every action (ignores the configured list)')
-            ->addOption('batch-size', null, InputOption::VALUE_REQUIRED, 'Rows deleted per batch', (string) $this->batchSize);
+            ->addOption('batch-size', null, InputOption::VALUE_REQUIRED, 'Rows deleted per batch (default: the configured batch size, read on every run)');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $io        = new SymfonyStyle($input, $output);
-        $days      = (int) $input->getOption('older-than-days');
-        $batchSize = (int) $input->getOption('batch-size');
+        $io = new SymfonyStyle($input, $output);
+        // REQ-RUNTIME-004: the defaults come from the settings port on every run (never from the container build).
+        $settings  = $this->settings?->current() ?? new AuditKitConfig($this->defaultDays, $this->batchSize);
+        $days      = $input->getOption('older-than-days');
+        $days      = $days === null ? $settings->purgeOlderThanDays : (int) $days;
+        $batchSize = $input->getOption('batch-size');
+        $batchSize = $batchSize === null ? $settings->purgeBatchSize : (int) $batchSize;
+        if ($days === null) {
+            // Fails closed: the command deletes data, so an invalid or unavailable retention never falls back to a default.
+            $io->error('The configured action log retention is not valid (a whole number of days, at least 1): nothing was deleted. Fix the setting or pass --older-than-days.');
+
+            return Command::INVALID;
+        }
         if ($days < 1 || $batchSize < 1) {
             $io->error('--older-than-days and --batch-size must be at least 1.');
 

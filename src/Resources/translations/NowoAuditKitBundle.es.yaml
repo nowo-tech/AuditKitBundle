@@ -4,3 +4,10 @@ nowo_audit_kit:
         by: 'por %name%'
         by_system: 'por el sistema'
         subject: 'sobre %name%'
+settings:
+    audit_kit:
+        label: "Ajustes de ejecución de Audit Kit"
+        intro: "Retención y tamaño de lote de la purga del registro de acciones. Deja un campo vacío para usar la configuración del bundle. Una retención no válida detiene la purga."
+        purge_older_than_days: "Conservar filas del registro de acciones (días, 1–36500)"
+        purge_older_than_days_help: "Lo usa nowo:audit-kit:action-log:purge cuando no se indica --older-than-days."
+        purge_batch_size: "Filas borradas por lote (1–100000)"
