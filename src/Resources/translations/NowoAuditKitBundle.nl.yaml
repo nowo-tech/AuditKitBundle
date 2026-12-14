@@ -4,3 +4,10 @@ nowo_audit_kit:
         by: 'door %name%'
         by_system: 'door het systeem'
         subject: 'over %name%'
+settings:
+    audit_kit:
+        label: "Runtime-instellingen van Audit Kit"
+        intro: "Bewaartermijn en batchgrootte van het opschonen van het actielogboek. Laat een veld leeg om de bundleconfiguratie te gebruiken. Een ongeldige bewaartermijn stopt het opschonen."
+        purge_older_than_days: "Regels van het actielogboek bewaren (dagen, 1–36500)"
+        purge_older_than_days_help: "Gebruikt door nowo:audit-kit:action-log:purge zonder --older-than-days."
+        purge_batch_size: "Verwijderde regels per batch (1–100000)"

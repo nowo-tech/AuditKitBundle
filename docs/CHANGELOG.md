@@ -61,6 +61,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Runtime settings through a provider port (REQ-RUNTIME-004): `Nowo\AuditKitBundle\Settings\AuditKitConfigProviderInterface::current(): AuditKitConfig`
+  serves `action_log.purge.older_than_days` and `action_log.purge.batch_size`. `nowo:audit-kit:action-log:purge` asks it
+  on every run, so a value saved in the database applies to the next run without a cache clear or a worker restart.
+  The retention deletes data, so it fails closed: an invalid value or an unreadable store makes the purge refuse to
+  run (nothing deleted). The batch size is clamped to 1..100000.
+- `ConfiguredAuditKitConfigProvider` (default: the bundle configuration, the 2.4 behaviour) and, with the new env-only
+  `runtime_settings.source: instance_settings`, `InstanceSettingsAuditKitConfigProvider` and the `audit_kit` Instance
+  Settings section (7 languages). A host can alias the port to its own provider instead.
+- `AuditKitSettings::SETTINGS` / `settings()` / `runtimeKeys()`: every env-style setting with its type, default, secret
+  flag and env-only flag; docs/CONFIGURATION.md has the same table. `action_log.purge.actions` (the scope of the
+  deletion) and `action_log.scope_context_key` are env-only.
+- `conflict` with `nowo-tech/instance-settings-bundle` < 1.25 and a `suggest` entry for it.
+- `PurgeActionLogCommand` takes an optional trailing `?AuditKitConfigProviderInterface $settings` constructor argument;
+  without it the constructor defaults apply as before (no BC break). The `--older-than-days` and `--batch-size`
+  options no longer show a fixed default in `--help`: the default is read on every run.
+
 ### Changed
 
 - Dependency updates (2026-12) and the code/test fixes the new tool versions require; no runtime change.

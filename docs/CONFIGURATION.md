@@ -15,6 +15,9 @@ A commented default template ships at `src/Resources/config/packages/nowo_audit_
   - [DDD host: ids instead of relations (since 1.14)](#ddd-host-ids-instead-of-relations-since-114)
 - [Correlation and changes (since 2.2)](#correlation-and-changes-since-22)
 - [Hash chain (since 2.3)](#hash-chain-since-23)
+- [Runtime settings (REQ-RUNTIME-004)](#runtime-settings-req-runtime-004)
+  - [Settings table](#settings-table)
+  - [Serving them from the database](#serving-them-from-the-database)
 
 ## Profiles
 
@@ -134,8 +137,9 @@ Since **1.5.0**, opt-in: nothing is registered (services, Doctrine mapping, comm
 | `action_log.changes.secret_pattern` | regex | `/password\|passwd\|passphrase\|pwd\|secret\|token\|key\|dsn\|credential\|private\|auth\|cookie\|session\|bearer\|otp\|salt\|signature\|cvv/i` | Since 2.2: secret-looking field names (a generous heuristic): masked without a policy, refused as `plain`, stored as secrets as `long_text`, masked as nested array keys. |
 | `action_log.changes.max_string_length` | int ≥ 1 | `500` | Since 2.2: longer strings are stored as their lengths only. |
 | `action_log.changes.max_bytes` | int ≥ 64 | `16384` | Since 2.2: largest JSON of one change set, measured on the unescaped UTF-8 JSON (the stored text can be larger); further fields are cut field by field. |
-| `action_log.purge.older_than_days` | int ≥ 1 | `90` | Default `--older-than-days`. |
-| `action_log.purge.batch_size` | int ≥ 1 | `1000` | Default `--batch-size` (rows per keyset batch). |
+| `action_log.purge.older_than_days` | int ≥ 1 | `90` | Default `--older-than-days`. Since 2.5 read on every run through the settings port ([Runtime settings](#runtime-settings-req-runtime-004)). |
+| `action_log.purge.batch_size` | int ≥ 1 | `1000` | Default `--batch-size` (rows per keyset batch). Since 2.5 read on every run through the settings port; clamped to 1..100000. |
+| `runtime_settings.source` | `config`\|`instance_settings` | `config` | Since 2.5 (REQ-RUNTIME-004, env-only): where the runtime settings come from. |
 | `action_log.purge.actions` | list of strings | `[]` | Actions purged when the command gets no `--action` (e.g. page views). Empty: `--action` or `--all-actions` is required. |
 
 ```yaml
@@ -252,3 +256,58 @@ nowo_audit_kit:
             key: '%env(AUDIT_SEAL_KEY)%'
             key_id: '2026-11'
 ```
+
+## Runtime settings (REQ-RUNTIME-004)
+
+Since 2.5 the two env-style settings that are not security controls are served by one port,
+`Nowo\AuditKitBundle\Settings\AuditKitConfigProviderInterface::current(): AuditKitConfig`. `nowo:audit-kit:action-log:purge`
+asks it on every run, never when the container is built, so a value saved in the database applies to the next run
+without a cache clear or a worker restart (FrankenPHP worker mode, no kernel reset). The same list is exposed in code as
+`AuditKitSettings::SETTINGS` / `AuditKitSettings::settings()`, and `AuditKitSettings::runtimeKeys()` lists the keys the
+port serves.
+
+### Settings table
+
+**Served by the port (may come from the database).** The key is the Instance Settings field of the `audit_kit` section.
+
+| Key | Configuration | Type and range | Default | Secret | Env-only |
+| --- | --- | --- | --- | --- | --- |
+| `purge_older_than_days` | `action_log.purge.older_than_days` | int, 1..36500 from the database (a configured value only has to be ≥ 1). It deletes data, so it **fails closed**: a stored value outside the range, not an integer, or a store that cannot be read makes the purge refuse to run (exit 2, nothing deleted) instead of using a default. | `90` | no | no |
+| `purge_batch_size` | `action_log.purge.batch_size` | int, clamped to 1..100000 (a stored non-integer falls back to the configured value) | `1000` | no | no |
+
+An explicit `--older-than-days` / `--batch-size` on the command line always wins over the port.
+
+**Env-only (rule 6): read when the container is built, never from the database.** The bundle owns no secret.
+
+| Key | Type | Default | Secret | Why env-only |
+| --- | --- | --- | --- | --- |
+| `runtime_settings.source` | `config` \| `instance_settings` | `config` | no | selects the provider (wiring) |
+| `action_log.scope_context_key` | string\|null | `null` | no | names the context key copied into `scope`; selects wiring of a column, not a tunable |
+| `action_log.purge.actions` | list of strings | `[]` | no | the scope of what the purge deletes: widening it from the database would let a settings editor delete audit rows (a deletion scope is a security control) |
+
+The remaining options (profiles, `entity_class`, `flush_mode`, `capture_ip`, `changes.*`, `correlation.*`, `sealing.*`,
+mapping) are compile-time wiring or security controls and are not served by the port.
+
+### Serving them from the database
+
+- **Do nothing**: the configuration (and the `%env()%` values in it) serves the settings, exactly as in 2.4.
+- **Instance Settings** (`nowo-tech/instance-settings-bundle` `^1.25` installed and enabled):
+
+  ```yaml
+  nowo_audit_kit:
+      runtime_settings:
+          source: instance_settings
+  ```
+
+  The `audit_kit` section appears in the settings admin (7 languages). A field left empty falls back to the
+  configuration. Without the bundle the build fails.
+- **Your own store**: alias the port to your service (no other override is needed):
+
+  ```yaml
+  services:
+      Nowo\AuditKitBundle\Settings\AuditKitConfigProviderInterface: '@App\Audit\DbAuditKitConfigProvider'
+  ```
+
+  Return an `AuditKitConfig`; the bundle validates it again (a retention that is not a whole number of days of at least
+  one is `null`, and the purge refuses to run). Keep the implementation worker-safe: no memo across requests, or reset
+  it on `kernel.reset`.

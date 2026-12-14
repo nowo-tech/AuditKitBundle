@@ -4,3 +4,10 @@ nowo_audit_kit:
         by: 'by %name%'
         by_system: 'by the system'
         subject: 'about %name%'
+settings:
+    audit_kit:
+        label: "Audit Kit runtime settings"
+        intro: "Retention and batch size of the action log purge. Leave a field empty to use the bundle configuration. An invalid retention stops the purge."
+        purge_older_than_days: "Keep action log rows for (days, 1–36500)"
+        purge_older_than_days_help: "Used by nowo:audit-kit:action-log:purge when no --older-than-days is given."
+        purge_batch_size: "Rows deleted per batch (1–100000)"

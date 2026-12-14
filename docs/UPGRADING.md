@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.5.0](#to-250)
 - [To 2.4.1](#to-241)
 - [To 2.4.0](#to-240)
 - [To 2.3.0](#to-230)
@@ -67,6 +68,25 @@
   - [1.0.0](#100)
 
 ## Unreleased
+
+## To 2.5.0
+
+Runtime settings (REQ-RUNTIME-004).
+
+Nothing is required: without any change the purge retention and batch size come from `action_log.purge.*` as in 2.4.
+
+To serve them from the database, install `nowo-tech/instance-settings-bundle` `^1.25` and set:
+
+```yaml
+nowo_audit_kit:
+    runtime_settings:
+        source: instance_settings
+```
+
+The `audit_kit` section then holds `purge_older_than_days` (1..36500) and `purge_batch_size`; a field left empty keeps
+the configured value. An invalid stored retention stops the purge (exit code 2, nothing deleted). To use your own store,
+alias `Nowo\AuditKitBundle\Settings\AuditKitConfigProviderInterface` to your service. A configured
+`purge.batch_size` above 100000 is now clamped to 100000. See [CONFIGURATION](CONFIGURATION.md#runtime-settings-req-runtime-004).
 
 ## To 2.4.1
 

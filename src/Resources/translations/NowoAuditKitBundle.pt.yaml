@@ -4,3 +4,10 @@ nowo_audit_kit:
         by: 'por %name%'
         by_system: 'pelo sistema'
         subject: 'sobre %name%'
+settings:
+    audit_kit:
+        label: "Definições de execução do Audit Kit"
+        intro: "Retenção e tamanho do lote da limpeza do registo de ações. Deixe um campo vazio para usar a configuração do bundle. Uma retenção inválida interrompe a limpeza."
+        purge_older_than_days: "Manter linhas do registo de ações (dias, 1–36500)"
+        purge_older_than_days_help: "Usado por nowo:audit-kit:action-log:purge sem --older-than-days."
+        purge_batch_size: "Linhas eliminadas por lote (1–100000)"

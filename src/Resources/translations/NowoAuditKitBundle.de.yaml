@@ -4,3 +4,10 @@ nowo_audit_kit:
         by: 'von %name%'
         by_system: 'vom System'
         subject: 'zu %name%'
+settings:
+    audit_kit:
+        label: "Laufzeiteinstellungen von Audit Kit"
+        intro: "Aufbewahrung und Batch-Größe der Bereinigung des Aktionsprotokolls. Ein leeres Feld nutzt die Bundle-Konfiguration. Eine ungültige Aufbewahrung stoppt die Bereinigung."
+        purge_older_than_days: "Zeilen des Aktionsprotokolls behalten (Tage, 1–36500)"
+        purge_older_than_days_help: "Wird von nowo:audit-kit:action-log:purge ohne --older-than-days verwendet."
+        purge_batch_size: "Pro Batch gelöschte Zeilen (1–100000)"

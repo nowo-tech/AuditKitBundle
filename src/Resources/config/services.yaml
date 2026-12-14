@@ -12,6 +12,7 @@ services:
             - '../../Correlation/'
             - '../../Timeline/'
             - '../../Seal/'
+            - '../../Settings/'
             - '../../Doctrine/TraceableActionLogMetadataListener.php'
             - '../../DependencyInjection/'
             - '../../Model/'
