@@ -60,8 +60,7 @@ final class ActionLogAvatarsWorkerTest extends TestCase
     {
         [$template, $resolver] = $this->boot();
         $kernel                = $this->kernel;
-        $this->assertInstanceOf(HttpKernelInterface::class, $kernel);
-        $users = $this->users();
+        $users                 = $this->users();
 
         $before = 0;
         for ($i = 0; $i < self::ITERATIONS; ++$i) {
@@ -118,7 +117,6 @@ final class ActionLogAvatarsWorkerTest extends TestCase
         [$template, $resolver] = $this->boot();
         $users                 = $this->users();
         $kernel                = $this->kernel;
-        $this->assertInstanceOf(HttpKernelInterface::class, $kernel);
 
         $ends = [
             fn () => $this->dispatch(new FinishRequestEvent($kernel, Request::create('/'), HttpKernelInterface::MAIN_REQUEST), KernelEvents::FINISH_REQUEST),

@@ -63,6 +63,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Dependency updates (2026-12) and the code/test fixes the new tool versions require; no runtime change.
 - Demo: Symfony 8.2.
 
 
