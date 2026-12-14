@@ -272,7 +272,7 @@ port serves.
 
 | Key | Configuration | Type and range | Default | Secret | Env-only |
 | --- | --- | --- | --- | --- | --- |
-| `purge_older_than_days` | `action_log.purge.older_than_days` | int, 1..36500 from the database (a configured value only has to be ≥ 1). It deletes data, so it **fails closed**: a stored value outside the range, not an integer, or a store that cannot be read makes the purge refuse to run (exit 2, nothing deleted) instead of using a default. | `90` | no | no |
+| `purge_older_than_days` | `action_log.purge.older_than_days` | int, 1..36500 from the database (a configured value only has to be ≥ 1). The stored value is **floored at the configured** `action_log.purge.older_than_days` (`max(stored, configured)`): it can keep rows longer, never shorter; if the configured value is null or unreadable the purge refuses to run. It deletes data, so it **fails closed**: a stored value outside the range, not an integer, or a store that cannot be read makes the purge refuse to run (exit 2, nothing deleted) instead of using a default. | `90` | no | no |
 | `purge_batch_size` | `action_log.purge.batch_size` | int, clamped to 1..100000 (a stored non-integer falls back to the configured value) | `1000` | no | no |
 
 An explicit `--older-than-days` / `--batch-size` on the command line always wins over the port.

@@ -84,7 +84,8 @@ nowo_audit_kit:
 ```
 
 The `audit_kit` section then holds `purge_older_than_days` (1..36500) and `purge_batch_size`; a field left empty keeps
-the configured value. An invalid stored retention stops the purge (exit code 2, nothing deleted). To use your own store,
+the configured value. A stored retention shorter than the configured `action_log.purge.older_than_days` is raised to
+the configured value (`max(stored, configured)`), so the database can only lengthen the retention. An invalid stored retention stops the purge (exit code 2, nothing deleted). To use your own store,
 alias `Nowo\AuditKitBundle\Settings\AuditKitConfigProviderInterface` to your service. A configured
 `purge.batch_size` above 100000 is now clamped to 100000. See [CONFIGURATION](CONFIGURATION.md#runtime-settings-req-runtime-004).
 

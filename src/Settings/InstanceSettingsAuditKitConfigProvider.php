@@ -9,6 +9,7 @@ use Psr\Log\LoggerInterface;
 use Throwable;
 
 use function is_int;
+use function max;
 
 /**
  * {@see AuditKitConfigProviderInterface} over the `audit_kit` Instance Settings section
@@ -23,6 +24,10 @@ use function is_int;
  * {@see AuditKitConfig::MIN_PURGE_OLDER_THAN_DAYS} and {@see AuditKitConfig::MAX_PURGE_OLDER_THAN_DAYS}, and a store
  * that cannot be read, give a retention of null (the purge refuses to run) instead of the configured value. The log
  * carries the exception class only, never a stored value.
+ *
+ * The stored retention is floored at the configured `action_log.purge.older_than_days` (`max(stored, configured)`): an
+ * Instance Settings admin can keep rows longer than the operator's policy but never purge them earlier. When the
+ * configured retention is null or cannot be read there is no floor to honour and the retention is null (no purge).
  */
 final readonly class InstanceSettingsAuditKitConfigProvider implements AuditKitConfigProviderInterface
 {
@@ -43,7 +48,14 @@ final readonly class InstanceSettingsAuditKitConfigProvider implements AuditKitC
      */
     public function current(): AuditKitConfig
     {
-        $fallback = $this->fallback->current();
+        try {
+            $fallback = $this->fallback->current();
+        } catch (Throwable $e) {
+            // The configured policy is unreadable, so no floor can be applied: fail closed.
+            $this->logger?->warning('The configured Audit Kit retention could not be read ({exception_class}); the action log purge will not run.', ['exception_class' => $e::class]);
+
+            return new AuditKitConfig(null, AuditKitConfig::DEFAULT_PURGE_BATCH_SIZE);
+        }
 
         try {
             $days  = $this->settings->get($this->key(AuditKitSettings::PURGE_OLDER_THAN_DAYS));
@@ -60,6 +72,12 @@ final readonly class InstanceSettingsAuditKitConfigProvider implements AuditKitC
             $days = null;
         } elseif ($days === null) {
             $days = $fallback->purgeOlderThanDays;
+        } elseif ($fallback->purgeOlderThanDays === null) {
+            // No readable configured retention: there is no floor to honour, so the purge refuses to run.
+            $days = null;
+        } else {
+            // A settings admin can lengthen the retention but never shorten it below the operator's configured policy.
+            $days = max($days, $fallback->purgeOlderThanDays);
         }
 
         return new AuditKitConfig($days, is_int($batch) ? $batch : $fallback->purgeBatchSize);
