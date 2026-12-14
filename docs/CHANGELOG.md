@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[2.5.0] - 2026-12-14](#250---2026-12-14)
 - [[2.4.1] - 2026-11-29](#241---2026-11-29)
 - [[2.4.0] - 2026-11-29](#240---2026-11-29)
 - [[2.3.0] - 2026-11-29](#230---2026-11-29)
@@ -61,6 +62,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-14
+
 ### Added
 
 - Runtime settings through a provider port (REQ-RUNTIME-004): `Nowo\AuditKitBundle\Settings\AuditKitConfigProviderInterface::current(): AuditKitConfig`
@@ -88,6 +91,7 @@ All notable changes to this project will be documented in this file.
   longer purge audit rows earlier than the operator's policy (ZJR-M1). A configured retention that is null or unreadable
   keeps the retention null, so the purge refuses to run.
 
+[2.5.0]: https://github.com/nowo-tech/AuditKitBundle/releases/tag/v2.5.0
 
 ## [2.4.1] - 2026-11-29
 

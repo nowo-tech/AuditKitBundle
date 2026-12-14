@@ -71,6 +71,12 @@
 
 ## To 2.5.0
 
+From **2.4.1**:
+
+```bash
+composer update nowo-tech/audit-kit-bundle
+```
+
 Runtime settings (REQ-RUNTIME-004).
 
 Nothing is required: without any change the purge retention and batch size come from `action_log.purge.*` as in 2.4.
