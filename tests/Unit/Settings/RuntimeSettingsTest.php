@@ -86,9 +86,42 @@ final class RuntimeSettingsTest extends TestCase
         self::assertSame(45, $provider->current()->purgeOlderThanDays);
         self::assertSame(10, $provider->current()->purgeBatchSize);
 
+        // A stored value shorter than the configured retention is floored at the configured one.
         $settings->values = ['audit_kit.purge_older_than_days' => 7];
-        self::assertSame(7, $provider->current()->purgeOlderThanDays);
+        self::assertSame(30, $provider->current()->purgeOlderThanDays);
         self::assertSame(250, $provider->current()->purgeBatchSize);
+
+        // A longer stored value wins; an equal one is kept.
+        $settings->values = ['audit_kit.purge_older_than_days' => 400];
+        self::assertSame(400, $provider->current()->purgeOlderThanDays);
+        $settings->values = ['audit_kit.purge_older_than_days' => 30];
+        self::assertSame(30, $provider->current()->purgeOlderThanDays);
+    }
+
+    public function testAnUnreadableConfiguredRetentionKeepsNullSoThePurgeRefuses(): void
+    {
+        $logger   = new RecordingLogger();
+        $settings = new RecordingInstanceSettings(['audit_kit.purge_older_than_days' => 45]);
+
+        // Configured retention null: no floor to honour.
+        $nullConfigured = new class implements AuditKitConfigProviderInterface {
+            public function current(): AuditKitConfig
+            {
+                return new AuditKitConfig(null, 100);
+            }
+        };
+        self::assertNull((new InstanceSettingsAuditKitConfigProvider($settings, $nullConfigured, $logger))->current()->purgeOlderThanDays);
+
+        // Configured provider throws.
+        $throwing = new class implements AuditKitConfigProviderInterface {
+            public function current(): AuditKitConfig
+            {
+                throw new RuntimeException('boom');
+            }
+        };
+        self::assertNull((new InstanceSettingsAuditKitConfigProvider($settings, $throwing, $logger))->current()->purgeOlderThanDays);
+        self::assertCount(1, $logger->records);
+        self::assertStringNotContainsString('boom', json_encode($logger->records, JSON_THROW_ON_ERROR));
     }
 
     public function testOnlyRuntimeKeysAreRead(): void

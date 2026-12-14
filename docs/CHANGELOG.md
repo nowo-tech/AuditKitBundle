@@ -83,6 +83,10 @@ All notable changes to this project will be documented in this file.
 
 - Dependency updates (2026-12) and the code/test fixes the new tool versions require; no runtime change.
 - Demo: Symfony 8.2.
+- `InstanceSettingsAuditKitConfigProvider` floors a stored `purge_older_than_days` at the configured
+  `action_log.purge.older_than_days` (`max(stored, configured)`); a settings admin can lengthen the retention but no
+  longer purge audit rows earlier than the operator's policy (ZJR-M1). A configured retention that is null or unreadable
+  keeps the retention null, so the purge refuses to run.
 
 
 ## [2.4.1] - 2026-11-29
