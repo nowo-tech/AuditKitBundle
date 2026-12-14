@@ -53,7 +53,9 @@ No public HTTP controllers, Messenger handlers, or subprocesses ship in this pac
 - **No secrets in package**: recipe templates use placeholders only.
 - **Runtime settings (2.5, REQ-RUNTIME-004)**: only the purge retention and batch size may come from the database. The
   retention deletes data and fails closed (an invalid value or an unreadable store stops the purge; the log carries the
-  exception class, never a value). The batch size is clamped. Env-only, never from the database: `runtime_settings.source`,
+  exception class, never a value). The stored retention is floored at the configured
+  `action_log.purge.older_than_days` (`max(stored, configured)`), so a settings admin cannot purge earlier than the
+  operator's policy; a null or unreadable configured value keeps the retention null (no purge). The batch size is clamped. Env-only, never from the database: `runtime_settings.source`,
   `action_log.purge.actions` (the scope of the deletion) and `action_log.scope_context_key`. The bundle owns no secret
   and makes no outbound request.
 
