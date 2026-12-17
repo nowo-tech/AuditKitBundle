@@ -18,6 +18,50 @@ services:
     networks:
       - audit-kit-bundle-network
 
+  # REQ-TEST-005: real database servers for `make test-with-db` / `make test-coverage-with-db`
+  # (same servers as the CI job "Databases"); started on demand with `--profile db`.
+  mysql:
+    profiles: ["db"]
+    image: mysql:8.4
+    environment:
+      - MYSQL_ALLOW_EMPTY_PASSWORD=yes
+      - MYSQL_DATABASE=audit_test
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks:
+      - audit-kit-bundle-network
+
+  mariadb:
+    profiles: ["db"]
+    image: mariadb:11.4
+    environment:
+      - MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1
+      - MARIADB_DATABASE=audit_test
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks:
+      - audit-kit-bundle-network
+
+  postgres:
+    profiles: ["db"]
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_HOST_AUTH_METHOD=trust
+      - POSTGRES_DB=audit_test
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks:
+      - audit-kit-bundle-network
+
 volumes:
   composer-cache:
     driver: local

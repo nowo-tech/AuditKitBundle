@@ -2,7 +2,7 @@
 
 **Baseline spec**: [`spec.md`](spec.md)  
 **Package**: `nowo-tech/audit-kit-bundle`  
-**Last audited**: 2026-11-29 (2.3–2.4 hash chain `src/Seal/*` mapped, FR-SEAL-001..012; 2026-11-28 2.2 traceability part A, spec [`006`](../006-traceability/spec.md); 2026-11-27 2.1 read port added; 1.11–1.16 sources added 2026-11-16; 2026-10-28: specs [`002`](../002-doctrine-helpers/spec.md)–[`005`](../005-sql-fulltext/spec.md) included)  
+**Last audited**: 2026-12-17 (2.5 runtime settings `src/Settings/*` mapped, FR-RUNTIME-001; 2.3–2.4 hash chain `src/Seal/*` mapped, FR-SEAL-001..012; 2026-11-28 2.2 traceability part A, spec [`006`](../006-traceability/spec.md); 2026-11-27 2.1 read port added; 1.11–1.16 sources added 2026-11-16; 2026-10-28: specs [`002`](../002-doctrine-helpers/spec.md)–[`005`](../005-sql-fulltext/spec.md) included)  
 **Status**: Implemented
 
 ## Symfony config, views and translations (`src/Resources/`)
@@ -202,6 +202,17 @@
 | `Seal/Dbal/DbalAuditChainAnchor.php` | Head anchors (stored, logged, signed) | FR-SEAL-006 | Mapped |
 | `Seal/Dbal/SealSchemaListener.php` | Adds the tables to the generated schema | FR-SEAL-008 | Mapped |
 
+## PHP — runtime settings (2.5)
+
+| Source file | Spec section | Requirement IDs | Status |
+| --- | --- | --- | --- |
+| `Settings/AuditKitConfigProviderInterface.php` | Port: `current(): AuditKitConfig`, one worker-safe snapshot | FR-RUNTIME-001 | Mapped |
+| `Settings/AuditKitConfig.php` | Runtime settings value object | FR-RUNTIME-001 | Mapped |
+| `Settings/ConfiguredAuditKitConfigProvider.php` | Default provider: bundle configuration and env | FR-RUNTIME-001 | Mapped |
+| `Settings/InstanceSettingsAuditKitConfigProvider.php` | Provider of `runtime_settings.source: instance_settings` | FR-RUNTIME-001 | Mapped |
+| `Settings/AuditKitRuntimeSettingsSection.php` | The `audit_kit` Instance Settings section | FR-RUNTIME-001 | Mapped |
+| `Settings/AuditKitSettings.php` | Catalogue of the settings (type, default, secret, `source: port` / `config`) | FR-RUNTIME-001 | Mapped |
+
 ## PHP — hash chain: CLI, Messenger and events (2.3–2.4)
 
 | Source file | Spec section | Requirement IDs | Status |
@@ -234,6 +245,7 @@
 | PHP — hash chain: runtime switch and signing (2.3–2.4) | 5 | 5 |
 | PHP — hash chain: DBAL services (2.3–2.4) | 11 | 11 |
 | PHP — hash chain: CLI, Messenger and events (2.3–2.4) | 10 | 10 |
-| **Total production sources** | **147** | **147** |
+| PHP — runtime settings (2.5) | 6 | 6 |
+| **Total production sources** | **153** | **153** |
 
-Audit command (production count): `find src -type f ! -name '*.test.*' | wc -l` → **147** (2026-11-29, 2.4.0: hash chain `src/Seal/*`, 47 files; 100 on 2026-11-28, 2.2 traceability A; 75 on 2026-11-27, 2.1.0; 75 on 2026-11-22; 70 on 2026-11-16).
+Audit command (production count): `find src -type f ! -name '*.test.*' | wc -l` → **153** (2026-12-17, 2.5.x: runtime settings `src/Settings/*`, 6 files; 147 on 2026-11-29, 2.4.0: hash chain `src/Seal/*`, 47 files; 100 on 2026-11-28, 2.2 traceability A; 75 on 2026-11-27, 2.1.0; 75 on 2026-11-22; 70 on 2026-11-16).

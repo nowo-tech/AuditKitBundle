@@ -153,6 +153,10 @@ Independent of AuthKitBundle and UserKitBundle; only requires a resolvable `user
 - **FR-SEAL-011** (2.3–2.4): commands `nowo:audit-kit:seal`, `verify` (exit 1 broken, 3 inactive) and `anchor` (exit 3 inactive); Messenger messages and handlers (sync by default; `SealNotReadyException` is unrecoverable).
 - **FR-SEAL-012** (2.3): the reader (`head()`, `unsealedCount()`, `sealOf()`, checkpoints, anchors, `enabled()`).
 
+### Runtime settings
+
+- **FR-RUNTIME-001** (2.5, REQ-RUNTIME-004): `AuditKitConfigProviderInterface::current(): AuditKitConfig` serves the settings that may change without a deploy; `ConfiguredAuditKitConfigProvider` (bundle configuration and env) is the default, `InstanceSettingsAuditKitConfigProvider` and the `audit_kit` section (`AuditKitRuntimeSettingsSection`) serve them from the database with `runtime_settings.source: instance_settings`; `AuditKitSettings` catalogues the settings (`source: port` vs env-only `source: config`).
+
 ### Documentation
 
 - **FR-DOC-001**: Migration examples for adding audit columns to existing entities.
@@ -162,7 +166,7 @@ Independent of AuthKitBundle and UserKitBundle; only requires a resolvable `user
 
 ## Success Criteria
 
-- **SC-001**: All production files listed in `code-inventory.md` implemented and mapped (**147/147** units under `src/` as of 2026-11-29, 2.4.0; `find src -type f ! -name '*.test.*' | wc -l`).
+- **SC-001**: All production files listed in `code-inventory.md` implemented and mapped (**153/153** units under `src/` as of 2026-12-17, 2.5.x; `find src -type f ! -name '*.test.*' | wc -l`).
 - **SC-002**: Persist with authenticated user sets all four fields (functional test).
 - **SC-003**: Update changes only `updatedAt` / `updatedBy` (functional test).
 - **SC-004**: CLI persist leaves blame null, sets timestamps (functional test).

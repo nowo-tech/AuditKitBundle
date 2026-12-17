@@ -13,7 +13,7 @@ endif
 COMPOSE     := $(COMPOSE_BIN) -f $(COMPOSE_FILE)
 SERVICE_PHP := php
 
-.PHONY: help up down down-dev build shell install test test-coverage test-coverage-100 coverage-php-percent cs-check cs-fix rector rector-dry phpstan igor qa release-check release-check-demos composer-sync clean update validate assets setup-hooks check-no-cursor-coauthor check-open-prs check-twig-extra check-no-raw-html-form strip-cursor-coauthor-from-history demo-smoke validate-translations test-e2e demo-screenshots
+.PHONY: help up down down-dev build shell install test test-coverage test-with-db test-coverage-with-db db-up db-down test-coverage-100 coverage-php-percent cs-check cs-fix rector rector-dry phpstan igor qa release-check release-check-demos composer-sync clean update validate assets setup-hooks check-no-cursor-coauthor check-open-prs check-twig-extra check-no-raw-html-form strip-cursor-coauthor-from-history demo-smoke validate-translations test-e2e demo-screenshots
 
 # Default target
 help:
@@ -32,6 +32,8 @@ help:
 	@echo "  test          Run PHPUnit tests"
 	@echo "  test-coverage Run tests with code coverage"
 	@echo "  test-coverage-100 Run tests and enforce 100% coverage"
+	@echo "  test-with-db  Database suite on MySQL, MariaDB and PostgreSQL (compose profile db)"
+	@echo "  test-coverage-with-db  Same suite with coverage text"
 	@echo "  cs-check      Check code style"
 	@echo "  cs-fix        Fix code style"
 	@echo "  rector        Apply Rector refactoring"
@@ -105,6 +107,28 @@ test: ensure-up
 test-coverage: ensure-up
 	$(COMPOSE) exec $(SERVICE_PHP) composer test-coverage | tee coverage-php.txt
 	./.scripts/php-coverage-percent.sh coverage-php.txt
+
+# REQ-TEST-005: the Database suite (two-connection lock and race tests) against real servers, like the CI job
+# "Databases": MySQL 8.4, MariaDB 11.4 and PostgreSQL 16 from the root compose (profile db), stopped afterwards.
+AUDIT_KIT_MYSQL_URL    ?= mysql://root@mysql:3306/audit_test?serverVersion=8.4.0&charset=utf8mb4
+AUDIT_KIT_MARIADB_URL  ?= mysql://root@mariadb:3306/audit_test?serverVersion=11.4.0-MariaDB&charset=utf8mb4
+AUDIT_KIT_POSTGRES_URL ?= postgresql://postgres@postgres:5432/audit_test?serverVersion=16&charset=utf8
+
+db-up: ensure-up
+	$(COMPOSE) --profile db up -d --wait mysql mariadb postgres
+
+db-down:
+	$(COMPOSE) --profile db stop mysql mariadb postgres
+
+test-with-db: db-up
+	@for url in '$(AUDIT_KIT_MYSQL_URL)' '$(AUDIT_KIT_MARIADB_URL)' '$(AUDIT_KIT_POSTGRES_URL)'; do \
+		$(COMPOSE) exec -T -e AUDIT_KIT_TEST_DATABASE_URL="$$url" $(SERVICE_PHP) vendor/bin/phpunit --no-coverage --fail-on-skipped --testsuite Database || exit 1; \
+	done
+
+test-coverage-with-db: db-up
+	@for url in '$(AUDIT_KIT_MYSQL_URL)' '$(AUDIT_KIT_MARIADB_URL)' '$(AUDIT_KIT_POSTGRES_URL)'; do \
+		$(COMPOSE) exec -T -e AUDIT_KIT_TEST_DATABASE_URL="$$url" $(SERVICE_PHP) vendor/bin/phpunit --testsuite Database --coverage-text || exit 1; \
+	done
 
 test-coverage-100: ensure-up
 	$(COMPOSE) exec $(SERVICE_PHP) composer test-coverage
