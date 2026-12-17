@@ -104,8 +104,6 @@ make release-check
 - [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Changelog](docs/CHANGELOG.md)
 - [Upgrading](docs/UPGRADING.md)
-- [Concurrency (REQ-RUNTIME-003)](docs/CONCURRENCY.md)
-- [Hash chain (tamper-evident action log)](docs/SEALING.md)
 - [Release](docs/RELEASE.md)
 - [Security](docs/SECURITY.md)
 - [Engram](docs/ENGRAM.md)
@@ -114,6 +112,8 @@ make release-check
 
 ### Additional documentation
 
+- [Concurrency (REQ-RUNTIME-003)](docs/CONCURRENCY.md)
+- [Hash chain (tamper-evident action log)](docs/SEALING.md)
 - [GitHub Actions CI requirements](docs/GITHUB_CI.md)
 - [PSR evaluation (REQ-CS-007)](docs/PSR.md)
 - [Demo with FrankenPHP](docs/DEMO-FRANKENPHP.md)
