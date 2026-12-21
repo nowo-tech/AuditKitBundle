@@ -1028,23 +1028,26 @@
         },
         {
             "name": "nowo-tech/migrations-kit-contracts",
-            "version": "v1.0.0",
+            "version": "v1.0.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nowo-tech/MigrationsKitContracts.git",
-                "reference": "4e8bac5d985aa177c38b72b80ebf9d87dbb3eb8e"
+                "reference": "68492efb4fa6986ae68b0aefb7648319c10cacf1"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nowo-tech/MigrationsKitContracts/zipball/4e8bac5d985aa177c38b72b80ebf9d87dbb3eb8e",
-                "reference": "4e8bac5d985aa177c38b72b80ebf9d87dbb3eb8e",
+                "url": "https://api.github.com/repos/nowo-tech/MigrationsKitContracts/zipball/68492efb4fa6986ae68b0aefb7648319c10cacf1",
+                "reference": "68492efb4fa6986ae68b0aefb7648319c10cacf1",
                 "shasum": ""
             },
             "require": {
-                "php": ">=8.2 <8.6"
+                "php": ">=8.2 <8.7"
             },
             "require-dev": {
                 "friendsofphp/php-cs-fixer": "^3.0",
+                "igor-php/igor-php": "^0.10.0 || ^0.11.0 || ^0.12.0",
+                "nowo-tech/phpstan-frankenphp": "^1.0",
+                "phpstan/extension-installer": "^1.4",
                 "phpstan/phpstan": "^2.0",
                 "phpstan/phpstan-phpunit": "^2.0",
                 "phpunit/phpunit": "^10.0 || ^11.0",
@@ -1086,10 +1089,11 @@
                 "utf8mb4"
             ],
             "support": {
+                "docs": "https://github.com/nowo-tech/MigrationsKitContracts#documentation",
                 "issues": "https://github.com/nowo-tech/MigrationsKitContracts/issues",
                 "source": "https://github.com/nowo-tech/MigrationsKitContracts"
             },
-            "time": "2026-11-13T16:29:59+00:00"
+            "time": "2026-12-13T16:43:26+00:00"
         },
         {
             "name": "nowo-tech/transaction-contract",
