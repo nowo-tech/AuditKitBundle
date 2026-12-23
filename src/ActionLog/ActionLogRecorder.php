@@ -509,7 +509,7 @@ final readonly class ActionLogRecorder implements ActionLogRecorderInterface, Ac
 
         // ORM 3: a FieldMapping object (its ArrayAccess is deprecated, doctrine/orm#11211); ORM 2.20: an array.
         $mapping = $this->entityManager()->getClassMetadata($this->entityClass)->getFieldMapping('scope');
-        // @phpstan-ignore function.impossibleType, nullCoalesce.offset (an array on doctrine/orm 2.x only)
+        // @phpstan-ignore function.impossibleType (an array on doctrine/orm 2.x only)
         $length = is_array($mapping) ? ($mapping['length'] ?? null) : $mapping->length;
 
         return is_int($length) && strlen($value) > $length ? null : $value;
