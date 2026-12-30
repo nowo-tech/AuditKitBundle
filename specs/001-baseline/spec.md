@@ -6,7 +6,8 @@
 
 **Package**: `nowo-tech/audit-kit-bundle`  
 **Configuration root**: `nowo_audit_kit`  
-**Code inventory**: [`code-inventory.md`](code-inventory.md)
+**Code inventory**: [`code-inventory.md`](code-inventory.md)  
+**Integrator specification**: [`docs/SPEC-DRIVEN-DEVELOPMENT.md`](../../docs/SPEC-DRIVEN-DEVELOPMENT.md) (integrator docs: [installation](../../docs/INSTALLATION.md), [configuration](../../docs/CONFIGURATION.md), [usage](../../docs/USAGE.md))
 
 ---
 
@@ -161,6 +162,20 @@ Independent of AuthKitBundle and UserKitBundle; only requires a resolvable `user
 
 - **FR-DOC-001**: Migration examples for adding audit columns to existing entities.
 - **FR-DOC-002**: Recommendation for `onDelete: SET NULL` on blame ManyToOne relations.
+
+---
+
+## Key entities
+
+- **Auditable entity**: a host entity that uses `AuditableTrait`, `TimestampableTrait` or `BlameableTrait` (or implements the matching interface).
+- **Profile** (`ProfileSettings`): the user class, field names and switches of one entry of `nowo_audit_kit.profiles`.
+- **Action log entry**: a host entity that extends `AbstractActionLog` or, in id mode, `AbstractIdActionLog`.
+- **Seal records**: the hash chain entries, checkpoints and anchors kept in the seal tables when `sealing` is enabled.
+
+## Assumptions
+
+- The host application uses Doctrine ORM and owns its entities and their migrations.
+- When blame fields are wanted, the host application authenticates users through the Symfony security token.
 
 ---
 
