@@ -226,7 +226,7 @@ Additive minor over 2.1 (no BC break; everything new is opt-in). See [UPGRADING]
   `TimelineEvent`, `TimelineSubject`, `TimelineCriteria`, keyset `TimelineCursor`, `TimelinePage`, `TimelineMerger`
   (stable merge of `limit + 1` per source) and `ActionLogTimelineSource` (subjects `user`, `scope`, `correlation`).
 - Not in this release: the hash chain (sealing, checkpoints, verification, redaction). The schema leaves room for it
-  (a later `redacted_at` column and separate seal / checkpoint tables), see [USAGE](USAGE.md#not-in-22-the-hash-chain).
+  (a later `redacted_at` column and separate seal / checkpoint tables), see [USAGE](USAGE.md#hash-chain-since-23).
 
 ### Changed
 
