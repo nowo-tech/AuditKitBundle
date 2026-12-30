@@ -13,6 +13,8 @@ use Nowo\CorrelationContract\Messenger\CorrelationIdStamp;
 use Nowo\CorrelationContract\NullCorrelationIdProvider;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use ReflectionProperty;
 use RuntimeException;
 use stdClass;
 use Symfony\Component\Messenger\Envelope;
@@ -21,8 +23,6 @@ use Symfony\Component\Messenger\MessageBus;
 use Symfony\Component\Messenger\Middleware\HandleMessageMiddleware;
 use Symfony\Component\Messenger\Stamp\ReceivedStamp;
 use Symfony\Component\Messenger\Transport\Serialization\PhpSerializer;
-
-use function strlen;
 
 final class CorrelationMiddlewareTest extends TestCase
 {
@@ -150,8 +150,9 @@ final class CorrelationMiddlewareTest extends TestCase
 
     public function testATamperedStampCountsAsNoStamp(): void
     {
-        /** @var CorrelationId $bad */
-        $bad    = unserialize('O:' . strlen(CorrelationId::class) . ':"' . CorrelationId::class . '":1:{s:5:"value";s:8:"bad id x";}');
+        // correlation-contract 0.1.2 also refuses this value on unserialize(); older versions let it through.
+        $bad = (new ReflectionClass(CorrelationId::class))->newInstanceWithoutConstructor();
+        (new ReflectionProperty(CorrelationId::class, 'value'))->setValue($bad, 'bad id x');
         $worker = new CorrelationIdHolder();
 
         $this->bus($worker)->dispatch(new Envelope(new stdClass(), [new CorrelationIdStamp($bad), new ReceivedStamp('async')]));
